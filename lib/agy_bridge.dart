@@ -44,6 +44,39 @@ class AgyConversation {
   });
 }
 
+class AgyPlugin {
+  final String name;
+  final bool enabled;
+  final String description;
+
+  const AgyPlugin({
+    required this.name,
+    required this.enabled,
+    this.description = '',
+  });
+}
+
+List<AgyPlugin> parsePluginsOutput(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return [];
+  try {
+    final decoded = jsonDecode(trimmed);
+    if (decoded is! List) return [];
+    return decoded.map((item) {
+      if (item is Map<String, dynamic>) {
+        return AgyPlugin(
+          name: (item['name'] ?? item['id'] ?? 'unknown').toString(),
+          enabled: item['enabled'] != false,
+          description: (item['description'] ?? item['version'] ?? '').toString(),
+        );
+      }
+      return AgyPlugin(name: item.toString(), enabled: true);
+    }).toList();
+  } catch (_) {
+    return [];
+  }
+}
+
 List<AgyConversation> parseConversationsOutput(String raw) {
   final list = <AgyConversation>[];
   final re = RegExp(
@@ -247,6 +280,27 @@ class AgyBridge {
     }
   }
 
+  Future<String> deleteConversation(String id, {String? cwd}) =>
+      runOnce(['conversations', 'clean', '--yes', id], cwd: cwd);
+
+  Future<List<AgyPlugin>> fetchPlugins({String? cwd}) async {
+    try {
+      final out = await runOnce(['plugin', 'list', '--json'], cwd: cwd);
+      return parsePluginsOutput(out);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<String> installPlugin(String target, {String? cwd}) =>
+      runOnce(['plugin', 'install', target], cwd: cwd);
+
+  Future<String> setPluginEnabled(String name, bool enable, {String? cwd}) =>
+      runOnce(['plugin', enable ? 'enable' : 'disable', name], cwd: cwd);
+
+  Future<String> uninstallPlugin(String name, {String? cwd}) =>
+      runOnce(['plugin', 'uninstall', name], cwd: cwd);
+
   Future<void> startTurn({
     required String prompt,
     required String cwd,
@@ -269,5 +323,17 @@ class AgyBridge {
 
   Future<void> stopTurn() async {
     await _methods.invokeMethod('stopTurn');
+  }
+
+  Future<void> startLogin() async {
+    await _methods.invokeMethod('startLogin');
+  }
+
+  Future<void> submitAuthCode(String code) async {
+    await _methods.invokeMethod('submitAuthCode', {'code': code});
+  }
+
+  Future<void> downloadBinary(String url) async {
+    await _methods.invokeMethod('downloadBinary', {'url': url});
   }
 }

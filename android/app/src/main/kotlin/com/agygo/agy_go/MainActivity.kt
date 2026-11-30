@@ -11,8 +11,12 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedReader
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
 
 class MainActivity : FlutterActivity() {
     private val methodChannelName = "com.agygo.agy_go/methods"
@@ -22,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     @Volatile private var activeProcess: Process? = null
+    @Volatile private var loginProcess: Process? = null
 
     private fun binFile(): File = File(filesDir, "bin/agy")
     private fun glibcDir(): File = File(filesDir, "glibc")
@@ -194,7 +199,8 @@ class MainActivity : FlutterActivity() {
                                     listOf(
                                         "-p", prompt,
                                         "--output-format", "stream-json",
-                                        "--mode", mode
+                                        "--mode", mode,
+                                        "--add-dir", cacheDir.absolutePath
                                     )
                                 )
                                 if (!model.isNullOrBlank()) {
@@ -258,6 +264,147 @@ class MainActivity : FlutterActivity() {
                         activeProcess = null
                         stopForegroundService()
                         emitEvent("done", "stopped")
+                        result.success(true)
+                    }
+
+                    "startLogin" -> {
+                        loginProcess?.destroyForcibly()
+                        executor.execute {
+                            try {
+                                val pb = ProcessBuilder(buildAgyCmd(listOf("-p", "hi")))
+                                pb.directory(filesDir)
+                                pb.redirectErrorStream(true)
+                                buildEnv(pb)
+                                val proc = pb.start()
+                                loginProcess = proc
+                                var urlSent = false
+                                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                                    var line: String?
+                                    while (reader.readLine().also { line = it } != null) {
+                                        val trimmed = line!!.trim()
+                                        if (!urlSent && trimmed.startsWith("https://accounts.google.com/")) {
+                                            urlSent = true
+                                            emitEvent("auth_url", trimmed)
+                                        }
+                                        emitEvent("auth_log", trimmed)
+                                    }
+                                }
+                                proc.waitFor()
+                                loginProcess = null
+                                val ok = tokenFile().exists() && tokenFile().length() > 0
+                                emitEvent("auth_done", if (ok) "ok" else "failed")
+                            } catch (e: Exception) {
+                                loginProcess = null
+                                emitEvent("auth_done", "error:${e.message}")
+                            }
+                        }
+                        result.success(true)
+                    }
+
+                    "submitAuthCode" -> {
+                        val code = call.argument<String>("code") ?: ""
+                        executor.execute {
+                            try {
+                                loginProcess?.outputStream?.apply {
+                                    write("$code\n".toByteArray())
+                                    flush()
+                                }
+                                mainHandler.post { result.success(true) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("AUTH", e.message, null) }
+                            }
+                        }
+                    }
+
+                    "downloadBinary" -> {
+                        val urlStr = call.argument<String>("url") ?: ""
+                        if (urlStr.isBlank()) {
+                            result.error("ARG", "Missing url", null)
+                            return@setMethodCallHandler
+                        }
+                        executor.execute {
+                            var conn: HttpURLConnection? = null
+                            try {
+                                var currentUrl = urlStr
+                                var redirects = 0
+                                while (true) {
+                                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                                        instanceFollowRedirects = false
+                                        connectTimeout = 15000
+                                        readTimeout = 30000
+                                    }
+                                    val code = conn.responseCode
+                                    if (code in listOf(301, 302, 303, 307, 308) && redirects < 5) {
+                                        val loc = conn.getHeaderField("Location") ?: break
+                                        conn.disconnect()
+                                        currentUrl = URL(URL(currentUrl), loc).toString()
+                                        redirects++
+                                    } else {
+                                        break
+                                    }
+                                }
+                                val finalConn = conn!!
+                                if (finalConn.responseCode !in 200..299) {
+                                    emitEvent("dl_done", "error:HTTP ${finalConn.responseCode}")
+                                    return@execute
+                                }
+                                val total = finalConn.contentLengthLong
+                                val tmp = File(cacheDir, "agy.dl")
+                                val rawIn: InputStream = finalConn.inputStream
+                                val isGz = urlStr.lowercase().endsWith(".gz")
+                                val buf = ByteArray(32768)
+                                var downloaded = 0L
+                                var lastPct = -1
+
+                                val countingIn = object : InputStream() {
+                                    override fun read(): Int {
+                                        val r = rawIn.read()
+                                        if (r != -1) downloaded++
+                                        return r
+                                    }
+
+                                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                        val n = rawIn.read(b, off, len)
+                                        if (n > 0) {
+                                            downloaded += n
+                                            if (total > 0) {
+                                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                                if (pct != lastPct) {
+                                                    lastPct = pct
+                                                    emitEvent("dl_progress", pct.toString())
+                                                }
+                                            }
+                                        }
+                                        return n
+                                    }
+
+                                    override fun close() = rawIn.close()
+                                }
+
+                                val streamIn: InputStream = if (isGz) GZIPInputStream(countingIn) else countingIn
+                                streamIn.use { input ->
+                                    tmp.outputStream().use { output ->
+                                        var n: Int
+                                        while (input.read(buf).also { n = it } != -1) {
+                                            output.write(buf, 0, n)
+                                        }
+                                    }
+                                }
+                                val dst = binFile()
+                                dst.parentFile?.mkdirs()
+                                if (dst.exists()) dst.delete()
+                                if (!tmp.renameTo(dst)) {
+                                    tmp.copyTo(dst, overwrite = true)
+                                    tmp.delete()
+                                }
+                                dst.setExecutable(true, true)
+                                emitEvent("dl_done", "ok")
+                            } catch (e: Exception) {
+                                emitEvent("dl_done", "error:${e.message}")
+                            } finally {
+                                conn?.disconnect()
+                            }
+                        }
                         result.success(true)
                     }
 
