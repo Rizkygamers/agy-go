@@ -28,6 +28,7 @@ jobs:
             cp /tmp/agy_tmpl/android/gradlew /tmp/agy_tmpl/android/gradlew.bat android/
             mkdir -p android/gradle/wrapper
             cp -r /tmp/agy_tmpl/android/gradle/wrapper/* android/gradle/wrapper/
+            sed -i 's|gradle-8\.[0-3].*-all\.zip|gradle-8.4-all.zip|g' android/gradle/wrapper/gradle-wrapper.properties
             chmod +x android/gradlew
           fi
 
