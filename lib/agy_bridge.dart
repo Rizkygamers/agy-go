@@ -32,11 +32,13 @@ class AgyEvent {
 
 class ParsedStreamChunk {
   final String? textDelta;
+  final String? finalResponse;
   final String? toolStatus;
   final String? conversationId;
 
   const ParsedStreamChunk({
     this.textDelta,
+    this.finalResponse,
     this.toolStatus,
     this.conversationId,
   });
@@ -53,42 +55,60 @@ ParsedStreamChunk parseStreamLine(String raw) {
       return ParsedStreamChunk(textDelta: '$trimmed\n');
     }
 
-    final convId = (decoded['conversation_id'] ?? decoded['conversationId']) as String?;
-    final type = (decoded['type'] as String?) ?? '';
+    final event = (decoded['event'] as String?) ?? '';
+    String? convId = (decoded['conversation_id'] ?? decoded['conversationId']) as String?;
 
-    if (type == 'error') {
+    if (event == 'init') {
+      return ParsedStreamChunk(
+        toolStatus: 'Sesi siap...',
+        conversationId: convId,
+      );
+    }
+
+    if (event == 'step_update' && decoded['step_update'] is Map<String, dynamic>) {
+      final step = decoded['step_update'] as Map<String, dynamic>;
+      convId ??= step['conversation_id'] as String?;
+      final stepType = (step['step_type'] as String?) ?? '';
+      final state = (step['state'] as String?) ?? '';
+      final delta = step['text_delta'] as String?;
+
+      if (stepType == 'agent_response') {
+        return ParsedStreamChunk(
+          textDelta: (delta != null && delta.isNotEmpty) ? delta : null,
+          toolStatus: state == 'DONE' ? '' : 'Menulis jawaban...',
+          conversationId: convId,
+        );
+      }
+
+      if (stepType.isNotEmpty && stepType != 'user_input') {
+        return ParsedStreamChunk(
+          toolStatus: '$stepType ($state)',
+          conversationId: convId,
+        );
+      }
+      return ParsedStreamChunk(conversationId: convId);
+    }
+
+    if (event == 'result' && decoded['result'] is Map<String, dynamic>) {
+      final res = decoded['result'] as Map<String, dynamic>;
+      convId ??= res['conversation_id'] as String?;
+      final status = (res['status'] as String?) ?? '';
+      final response = res['response'] as String?;
+      return ParsedStreamChunk(
+        finalResponse: (response != null && response.isNotEmpty) ? response : null,
+        toolStatus: status == 'SUCCESS' ? '' : 'Status: $status',
+        conversationId: convId,
+      );
+    }
+
+    if (decoded['type'] == 'error' || event == 'error') {
       final msg = decoded['message'] ?? decoded['error'] ?? trimmed;
       return ParsedStreamChunk(toolStatus: 'Error: $msg', conversationId: convId);
     }
 
-    if (type == 'tool_use' || type == 'tool_call') {
-      final name = decoded['name'] ?? decoded['tool'] ?? 'tool';
-      return ParsedStreamChunk(toolStatus: 'Menjalankan $name...', conversationId: convId);
-    }
-
-    // Handle common stream-json text fields (content/delta/text/result)
     final directText = decoded['delta'] ?? decoded['text'] ?? decoded['result'];
     if (directText is String && directText.isNotEmpty) {
       return ParsedStreamChunk(textDelta: directText, conversationId: convId);
-    }
-
-    final message = decoded['message'];
-    if (message is Map<String, dynamic>) {
-      final content = message['content'];
-      if (content is String && content.isNotEmpty) {
-        return ParsedStreamChunk(textDelta: content, conversationId: convId);
-      }
-      if (content is List) {
-        final buf = StringBuffer();
-        for (final item in content) {
-          if (item is Map<String, dynamic> && item['text'] is String) {
-            buf.write(item['text']);
-          }
-        }
-        if (buf.isNotEmpty) {
-          return ParsedStreamChunk(textDelta: buf.toString(), conversationId: convId);
-        }
-      }
     }
 
     return ParsedStreamChunk(conversationId: convId);

@@ -127,9 +127,14 @@ class _HomeScreenState extends State<HomeScreen> {
         final last = _messages.isNotEmpty && !_messages.last.isUser ? _messages.last : null;
         if (last != null) {
           if (chunk.textDelta != null) last.text += chunk.textDelta!;
+          if (chunk.finalResponse != null && last.text.isEmpty) {
+            last.text = chunk.finalResponse!;
+          }
           if (chunk.toolStatus != null) {
-            last.status = chunk.toolStatus;
-            last.toolLogs.add(chunk.toolStatus!);
+            last.status = chunk.toolStatus!.isEmpty ? null : chunk.toolStatus;
+            if (chunk.toolStatus!.isNotEmpty) {
+              last.toolLogs.add(chunk.toolStatus!);
+            }
           }
         }
       });

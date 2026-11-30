@@ -64,6 +64,7 @@ class MainActivity : FlutterActivity() {
         env["TMPDIR"] = cacheDir.absolutePath
         env["ANTIGRAVITY_APP_DATA_DIR"] = appDataDir().absolutePath
         env["LD_LIBRARY_PATH"] = glibcDir().absolutePath
+        env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
         env["PATH"] = "${File(filesDir, "bin").absolutePath}:/system/bin:/system/xbin"
     }
 
@@ -201,6 +202,7 @@ class MainActivity : FlutterActivity() {
                                 buildEnv(pb)
 
                                 val proc = pb.start()
+                                proc.outputStream.close()
                                 activeProcess = proc
 
                                 // Stream stderr in a separate thread so stdout never deadlocks
