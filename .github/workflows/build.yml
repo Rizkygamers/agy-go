@@ -1,0 +1,44 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+
+      - name: Ensure Gradle wrapper exists
+        run: |
+          if [ ! -f android/gradlew ]; then
+            flutter create --platforms=android --org com.agygo --project-name agy_go /tmp/agy_tmpl
+            cp /tmp/agy_tmpl/android/gradlew /tmp/agy_tmpl/android/gradlew.bat android/
+            mkdir -p android/gradle/wrapper
+            cp -r /tmp/agy_tmpl/android/gradle/wrapper/* android/gradle/wrapper/
+            chmod +x android/gradlew
+          fi
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build Debug APK
+        run: flutter build apk --debug --target-platform android-arm64
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-go-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
