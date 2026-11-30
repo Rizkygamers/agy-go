@@ -36,6 +36,12 @@ class AgyGoApp extends StatelessWidget {
           scrolledUnderElevation: 0,
         ),
         drawerTheme: const DrawerThemeData(backgroundColor: bg),
+        bottomSheetTheme: const BottomSheetThemeData(
+          backgroundColor: surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+        ),
         cardTheme: CardTheme(
           color: surface,
           elevation: 0,
@@ -54,7 +60,6 @@ class ChatMessage {
   final bool isUser;
   String text;
   String? status;
-  final List<String> toolLogs = [];
 
   ChatMessage({required this.isUser, required this.text, this.status});
 }
@@ -75,16 +80,20 @@ class _HomeScreenState extends State<HomeScreen> {
   AgyStatus? _status;
   bool _showSetup = false;
   bool _isRunning = false;
+  bool _loadingModels = false;
   String _workspace = '/sdcard';
   String _mode = 'auto';
-  String _model = 'flash';
+  String _model = 'gemini-4-hydrogen-medium';
+  String _effort = 'auto';
   bool _skipPermissions = false;
   String? _conversationId;
+  List<AgyModel> _models = kDefaultModels;
   List<String> _conversationLines = [];
   String _searchQuery = '';
   final List<ChatMessage> _messages = [];
   StreamSubscription<AgyEvent>? _sub;
 
+  static const _efforts = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
   static const _quickPrompts = [
     ('Jelaskan project', 'Jelaskan struktur dan fungsi utama project di workspace ini secara singkat.'),
     ('Cek git status', 'Jalankan git status dan ringkas perubahan yang ada.'),
@@ -101,11 +110,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
     final status = await _bridge.checkStatus();
+    final savedModel = prefs.getString('model');
+    final validSavedModel =
+        (savedModel != null && savedModel.isNotEmpty && savedModel != 'flash' && savedModel != 'pro')
+            ? savedModel
+            : 'gemini-4-hydrogen-medium';
+
     setState(() {
       _status = status;
       _workspace = prefs.getString('workspace') ?? status.defaultWorkspace;
       _mode = prefs.getString('mode') ?? 'auto';
-      _model = prefs.getString('model') ?? 'flash';
+      _model = validSavedModel;
+      _effort = prefs.getString('effort') ?? 'auto';
       _skipPermissions = prefs.getBool('skipPermissions') ?? false;
       _showSetup = !status.hasBinary;
     });
@@ -113,6 +129,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _sub = _bridge.events.listen(_handleEvent);
     if (status.hasBinary) {
       _loadConversations();
+      _refreshModels();
     }
   }
 
@@ -132,26 +149,28 @@ class _HomeScreenState extends State<HomeScreen> {
           }
           if (chunk.toolStatus != null) {
             last.status = chunk.toolStatus!.isEmpty ? null : chunk.toolStatus;
-            if (chunk.toolStatus!.isNotEmpty) {
-              last.toolLogs.add(chunk.toolStatus!);
-            }
           }
         }
       });
       _scrollToBottom();
     } else if (event.type == 'stderr') {
-      setState(() {
-        if (_messages.isNotEmpty && !_messages.last.isUser && event.data.trim().isNotEmpty) {
-          _messages.last.status = event.data.trim();
-        }
-      });
+      final err = event.data.trim();
+      if (err.isNotEmpty && !err.startsWith('warning:')) {
+        setState(() {
+          if (_messages.isNotEmpty && !_messages.last.isUser) {
+            _messages.last.status = err;
+          }
+        });
+      }
     } else if (event.type == 'done' || event.type == 'error') {
       setState(() {
         _isRunning = false;
         if (_messages.isNotEmpty && !_messages.last.isUser) {
-          _messages.last.status = event.type == 'error' ? 'Error' : null;
+          _messages.last.status = null;
           if (event.type == 'error') {
             _messages.last.text += '\n\n> **Error:** ${event.data}';
+          } else if (_messages.last.text.isEmpty) {
+            _messages.last.text = '_Selesai tanpa output teks._';
           }
         }
       });
@@ -163,8 +182,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
         );
       }
     });
@@ -185,10 +204,23 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
   }
 
+  Future<void> _refreshModels() async {
+    if (_loadingModels) return;
+    setState(() => _loadingModels = true);
+    final list = await _bridge.fetchModels(cwd: _workspace);
+    if (mounted) {
+      setState(() {
+        _models = list;
+        _loadingModels = false;
+      });
+    }
+  }
+
   Future<void> _sendPrompt([String? preset]) async {
     final prompt = (preset ?? _promptCtrl.text).trim();
     if (prompt.isEmpty || _isRunning) return;
 
+    HapticFeedback.lightImpact();
     if (preset == null) _promptCtrl.clear();
     setState(() {
       _isRunning = true;
@@ -201,6 +233,7 @@ class _HomeScreenState extends State<HomeScreen> {
       prompt: prompt,
       cwd: _workspace,
       model: _model,
+      effort: _effort,
       mode: _mode,
       conversationId: _conversationId,
       skipPermissions: _skipPermissions,
@@ -234,14 +267,135 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _pickWorkspace() async {
     final dir = await FilePicker.platform.getDirectoryPath();
     if (dir == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('workspace', dir);
+    await _savePref('workspace', dir);
     setState(() => _workspace = dir);
   }
 
   Future<void> _savePref(String key, String value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(key, value);
+  }
+
+  String _modelLabel(String id) {
+    return _models.where((m) => m.id == id).firstOrNull?.label ?? id;
+  }
+
+  void _showModelPicker() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(color: Colors.grey[700], borderRadius: BorderRadius.circular(2)),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Text('Pilih Model', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    const Spacer(),
+                    IconButton(
+                      icon: _loadingModels
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.refresh, size: 20),
+                      onPressed: () async {
+                        await _refreshModels();
+                        setSheetState(() {});
+                      },
+                      tooltip: 'Refresh dari agy models',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.55),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _models.length,
+                    itemBuilder: (_, i) {
+                      final m = _models[i];
+                      final selected = m.id == _model;
+                      return ListTile(
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        selected: selected,
+                        selectedTileColor: const Color(0xFF5B8CFF).withOpacity(0.14),
+                        leading: Icon(
+                          selected ? Icons.check_circle : Icons.auto_awesome_outlined,
+                          color: selected ? const Color(0xFF5B8CFF) : Colors.grey,
+                          size: 20,
+                        ),
+                        title: Text(m.label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                        subtitle: Text(m.id, style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
+                        onTap: () async {
+                          await _savePref('model', m.id);
+                          setState(() => _model = m.id);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showEffortPicker() {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(color: Colors.grey[700], borderRadius: BorderRadius.circular(2)),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text('Reasoning Effort', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Pilih "auto" untuk model yang levelnya sudah bawaan (mis. Hydrogen/Flash).',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _efforts.map((e) {
+                  final selected = e == _effort;
+                  return ChoiceChip(
+                    label: Text(e),
+                    selected: selected,
+                    onSelected: (_) async {
+                      await _savePref('effort', e);
+                      setState(() => _effort = e);
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -258,12 +412,16 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_status == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    return _showSetup ? _buildSetupScreen() : _buildChatScreen();
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      child: _showSetup ? _buildSetupScreen() : _buildChatScreen(),
+    );
   }
 
   Widget _buildSetupScreen() {
     final s = _status!;
     return Scaffold(
+      key: const ValueKey('setup'),
       appBar: AppBar(
         title: const Text('Setup agy-go', style: TextStyle(fontWeight: FontWeight.w600)),
         actions: [
@@ -305,7 +463,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _setupStepCard(
             done: s.hasBinary,
             title: '1. Binary agy',
-            subtitle: 'Import agy / agy.va39 dari storage HP',
+            subtitle: 'Import agy / agy.va39 dari folder Download',
             actionLabel: s.hasBinary ? 'Ganti' : 'Import',
             onTap: () => _pickAndImport(isBinary: true),
           ),
@@ -332,6 +490,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ? () {
                     setState(() => _showSetup = false);
                     _loadConversations();
+                    _refreshModels();
                   }
                 : null,
             icon: const Icon(Icons.arrow_forward),
@@ -374,6 +533,7 @@ class _HomeScreenState extends State<HomeScreen> {
         .toList();
 
     return Scaffold(
+      key: const ValueKey('chat'),
       appBar: AppBar(
         titleSpacing: 0,
         title: InkWell(
@@ -397,20 +557,30 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(width: 8),
                     const Text('agy-go', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1F2733),
-                        borderRadius: BorderRadius.circular(6),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: GestureDetector(
+                        onTap: _showModelPicker,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1F2733),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFF2D3646)),
+                          ),
+                          child: Text(
+                            _modelLabel(_model),
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 10.5, color: Color(0xFF8AB4FF)),
+                          ),
+                        ),
                       ),
-                      child: Text(_model, style: const TextStyle(fontSize: 10.5, color: Color(0xFF8AB4FF))),
                     ),
                   ],
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '$wsName  •  $_mode${_skipPermissions ? ' • auto-approve' : ''}',
+                  '$wsName  •  $_mode  •  effort: $_effort',
                   style: const TextStyle(fontSize: 11.5, color: Colors.grey),
                 ),
               ],
@@ -420,10 +590,13 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.add_comment_outlined, size: 20),
-            onPressed: () => setState(() {
-              _conversationId = null;
-              _messages.clear();
-            }),
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                _conversationId = null;
+                _messages.clear();
+              });
+            },
             tooltip: 'Chat Baru',
           ),
         ],
@@ -479,20 +652,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 dense: true,
                 leading: const Icon(Icons.auto_awesome_outlined, size: 20),
                 title: const Text('Model'),
-                trailing: DropdownButton<String>(
-                  value: ['flash_lite', 'flash', 'pro'].contains(_model) ? _model : 'flash',
-                  underline: const SizedBox.shrink(),
-                  items: const [
-                    DropdownMenuItem(value: 'flash_lite', child: Text('flash_lite')),
-                    DropdownMenuItem(value: 'flash', child: Text('flash')),
-                    DropdownMenuItem(value: 'pro', child: Text('pro')),
-                  ],
-                  onChanged: (v) {
-                    if (v == null) return;
-                    _savePref('model', v);
-                    setState(() => _model = v);
-                  },
-                ),
+                subtitle: Text(_modelLabel(_model), maxLines: 1, overflow: TextOverflow.ellipsis),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showModelPicker();
+                },
+              ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.psychology_outlined, size: 20),
+                title: const Text('Reasoning Effort'),
+                subtitle: Text(_effort),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showEffortPicker();
+                },
               ),
               const Divider(height: 16),
               Padding(
@@ -567,8 +741,14 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 14),
             Text('Siap di $wsName', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
+            Text(
+              'Model: ${_modelLabel(_model)}',
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFF8AB4FF)),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
             const Text(
-              'Pilih aksi cepat di bawah atau ketik perintah langsung.',
+              'Pilih aksi cepat atau langsung ketik perintah di bawah.',
               style: TextStyle(fontSize: 13, color: Colors.grey),
               textAlign: TextAlign.center,
             ),
@@ -616,64 +796,69 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF161B22),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF262C36)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (m.status != null && m.status!.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1F2733),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      m.status!,
-                      style: const TextStyle(fontSize: 11.5, color: Colors.amberAccent),
-                      overflow: TextOverflow.ellipsis,
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 160),
+      alignment: Alignment.topCenter,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFF161B22),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFF262C36)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (m.status != null && m.status!.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1F2733),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        m.status!,
+                        style: const TextStyle(fontSize: 11.5, color: Colors.amberAccent),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            MarkdownBody(
+              data: m.text.isEmpty ? '_Menunggu respons..._' : m.text,
+              selectable: true,
             ),
-          MarkdownBody(
-            data: m.text.isEmpty ? '_Menunggu respons..._' : m.text,
-            selectable: true,
-          ),
-          if (m.text.isNotEmpty)
-            Align(
-              alignment: Alignment.centerRight,
-              child: IconButton(
-                icon: const Icon(Icons.copy, size: 15, color: Colors.grey),
-                visualDensity: VisualDensity.compact,
-                tooltip: 'Salin',
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: m.text));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Disalin ke clipboard'), duration: Duration(seconds: 1)),
-                  );
-                },
+            if (m.text.isNotEmpty)
+              Align(
+                alignment: Alignment.centerRight,
+                child: IconButton(
+                  icon: const Icon(Icons.copy, size: 15, color: Colors.grey),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Salin',
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    Clipboard.setData(ClipboardData(text: m.text));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Disalin ke clipboard'), duration: Duration(seconds: 1)),
+                    );
+                  },
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -691,31 +876,48 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  _miniChip(
-                    label: _mode,
-                    icon: Icons.tune,
-                    onTap: () async {
-                      const modes = ['auto', 'accept-edits', 'plan'];
-                      final next = modes[(modes.indexOf(_mode) + 1) % modes.length];
-                      await _savePref('mode', next);
-                      setState(() => _mode = next);
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  _miniChip(
-                    label: _skipPermissions ? 'auto-approve ON' : 'ask permissions',
-                    icon: _skipPermissions ? Icons.verified_user : Icons.shield_outlined,
-                    active: _skipPermissions,
-                    onTap: () async {
-                      final next = !_skipPermissions;
-                      final prefs = await SharedPreferences.getInstance();
-                      await prefs.setBool('skipPermissions', next);
-                      setState(() => _skipPermissions = next);
-                    },
-                  ),
-                ],
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _miniChip(
+                      label: _modelLabel(_model),
+                      icon: Icons.auto_awesome,
+                      active: true,
+                      onTap: _showModelPicker,
+                    ),
+                    const SizedBox(width: 8),
+                    _miniChip(
+                      label: 'effort: $_effort',
+                      icon: Icons.psychology_outlined,
+                      active: _effort != 'auto',
+                      onTap: _showEffortPicker,
+                    ),
+                    const SizedBox(width: 8),
+                    _miniChip(
+                      label: _mode,
+                      icon: Icons.tune,
+                      onTap: () async {
+                        const modes = ['auto', 'accept-edits', 'plan'];
+                        final next = modes[(modes.indexOf(_mode) + 1) % modes.length];
+                        await _savePref('mode', next);
+                        setState(() => _mode = next);
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _miniChip(
+                      label: _skipPermissions ? 'auto-approve' : 'ask perm',
+                      icon: _skipPermissions ? Icons.verified_user : Icons.shield_outlined,
+                      active: _skipPermissions,
+                      onTap: () async {
+                        final next = !_skipPermissions;
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.setBool('skipPermissions', next);
+                        setState(() => _skipPermissions = next);
+                      },
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 8),
               Row(
@@ -744,13 +946,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filled(
-                    onPressed: _isRunning ? _bridge.stopTurn : () => _sendPrompt(),
-                    style: IconButton.styleFrom(
-                      backgroundColor: _isRunning ? Colors.redAccent : const Color(0xFF5B8CFF),
-                      minimumSize: const Size(46, 46),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: IconButton.filled(
+                      key: ValueKey(_isRunning),
+                      onPressed: _isRunning ? _bridge.stopTurn : () => _sendPrompt(),
+                      style: IconButton.styleFrom(
+                        backgroundColor: _isRunning ? Colors.redAccent : const Color(0xFF5B8CFF),
+                        minimumSize: const Size(46, 46),
+                      ),
+                      icon: Icon(_isRunning ? Icons.stop : Icons.arrow_upward),
                     ),
-                    icon: Icon(_isRunning ? Icons.stop : Icons.arrow_upward),
                   ),
                 ],
               ),

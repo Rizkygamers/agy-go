@@ -23,6 +23,39 @@ class AgyStatus {
       );
 }
 
+class AgyModel {
+  final String id;
+  final String label;
+
+  const AgyModel(this.id, this.label);
+}
+
+const List<AgyModel> kDefaultModels = [
+  AgyModel('gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'),
+  AgyModel('gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen (XHigh)'),
+  AgyModel('gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen (Medium)'),
+  AgyModel('gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'),
+  AgyModel('gemini-3.8-flash-high', 'Gemini 3.8 Flash (High)'),
+  AgyModel('gemini-3.8-flash-medium', 'Gemini 3.8 Flash (Medium)'),
+  AgyModel('gemini-3.8-flash-low', 'Gemini 3.8 Flash (Low)'),
+  AgyModel('claude-sonnet-4-6', 'Claude Sonnet 4.6 (Thinking)'),
+  AgyModel('claude-opus-4-6-thinking', 'Claude Opus 4.6 (Thinking)'),
+  AgyModel('gpt-oss-120b-medium', 'GPT-OSS 120B (Medium)'),
+];
+
+List<AgyModel> parseModelsOutput(String raw) {
+  final models = <AgyModel>[];
+  for (final line in raw.split('\n')) {
+    final clean = line.replaceAll(RegExp(r'\x1B\[[0-9;]*[A-Za-z]'), '').trim();
+    if (clean.isEmpty || clean.contains('Fetching available models')) continue;
+    final match = RegExp(r'^([a-zA-Z0-9._-]+)\s{2,}(.+)$').firstMatch(clean);
+    if (match != null) {
+      models.add(AgyModel(match.group(1)!, match.group(2)!.trim()));
+    }
+  }
+  return models.isEmpty ? kDefaultModels : models;
+}
+
 class AgyEvent {
   final String type;
   final String data;
@@ -94,6 +127,16 @@ ParsedStreamChunk parseStreamLine(String raw) {
       convId ??= res['conversation_id'] as String?;
       final status = (res['status'] as String?) ?? '';
       final response = res['response'] as String?;
+      final error = res['error'] as String?;
+
+      if (status == 'ERROR' && error != null && error.isNotEmpty) {
+        return ParsedStreamChunk(
+          finalResponse: '> **Error:** $error',
+          toolStatus: '',
+          conversationId: convId,
+        );
+      }
+
       return ParsedStreamChunk(
         finalResponse: (response != null && response.isNotEmpty) ? response : null,
         toolStatus: status == 'SUCCESS' ? '' : 'Status: $status',
@@ -150,10 +193,20 @@ class AgyBridge {
     return (res?['output'] as String?) ?? '';
   }
 
+  Future<List<AgyModel>> fetchModels({String? cwd}) async {
+    try {
+      final out = await runOnce(['models'], cwd: cwd);
+      return parseModelsOutput(out);
+    } catch (_) {
+      return kDefaultModels;
+    }
+  }
+
   Future<void> startTurn({
     required String prompt,
     required String cwd,
     String? model,
+    String? effort,
     String mode = 'auto',
     String? conversationId,
     bool skipPermissions = false,
@@ -162,6 +215,7 @@ class AgyBridge {
       'prompt': prompt,
       'cwd': cwd,
       if (model != null && model.isNotEmpty) 'model': model,
+      if (effort != null && effort.isNotEmpty) 'effort': effort,
       'mode': mode,
       if (conversationId != null && conversationId.isNotEmpty) 'conversationId': conversationId,
       'skipPermissions': skipPermissions,

@@ -26,10 +26,18 @@ class MainActivity : FlutterActivity() {
     private fun binFile(): File = File(filesDir, "bin/agy")
     private fun glibcDir(): File = File(filesDir, "glibc")
     private fun ldLinuxFile(): File = File(glibcDir(), "ld-linux-aarch64.so.1")
+    private fun certFile(): File = File(filesDir, "tls/cert.pem")
     private fun appDataDir(): File = File(filesDir, ".gemini/antigravity-cli")
     private fun tokenFile(): File = File(appDataDir(), "antigravity-oauth-token")
 
     private fun ensureGlibc() {
+        val cert = certFile()
+        if (!cert.exists()) {
+            cert.parentFile?.mkdirs()
+            assets.open("tls/cert.pem").use { input ->
+                cert.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
         val dir = glibcDir()
         val ld = ldLinuxFile()
         if (ld.exists() && ld.canExecute()) return
@@ -64,6 +72,8 @@ class MainActivity : FlutterActivity() {
         env["TMPDIR"] = cacheDir.absolutePath
         env["ANTIGRAVITY_APP_DATA_DIR"] = appDataDir().absolutePath
         env["LD_LIBRARY_PATH"] = glibcDir().absolutePath
+        env["GODEBUG"] = "netdns=cgo"
+        env["SSL_CERT_FILE"] = certFile().absolutePath
         env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
         env["PATH"] = "${File(filesDir, "bin").absolutePath}:/system/bin:/system/xbin"
     }
@@ -170,6 +180,7 @@ class MainActivity : FlutterActivity() {
                         val prompt = call.argument<String>("prompt") ?: ""
                         val cwd = call.argument<String>("cwd") ?: filesDir.absolutePath
                         val model = call.argument<String>("model")
+                        val effort = call.argument<String>("effort")
                         val mode = call.argument<String>("mode") ?: "auto"
                         val conversationId = call.argument<String>("conversationId")
                         val skipPermissions = call.argument<Boolean>("skipPermissions") ?: false
@@ -188,6 +199,9 @@ class MainActivity : FlutterActivity() {
                                 )
                                 if (!model.isNullOrBlank()) {
                                     cmd.addAll(listOf("--model", model))
+                                }
+                                if (!effort.isNullOrBlank() && effort != "auto") {
+                                    cmd.addAll(listOf("--effort", effort))
                                 }
                                 if (!conversationId.isNullOrBlank()) {
                                     cmd.addAll(listOf("--conversation", conversationId))

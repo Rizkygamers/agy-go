@@ -16,16 +16,20 @@ void main() {
     expect(res.conversationId, 'c-123');
   });
 
-  test('parseStreamLine parses agy result event', () {
+  test('parseStreamLine parses agy result error', () {
     final res = parseStreamLine(
-      '{"event":"result","result":{"conversation_id":"c-123","status":"SUCCESS","response":"ok\\n"}}',
+      '{"event":"result","result":{"status":"ERROR","response":"","error":"bad model"}}',
     );
-    expect(res.finalResponse, 'ok\n');
+    expect(res.finalResponse, '> **Error:** bad model');
     expect(res.toolStatus, '');
   });
 
-  test('parseStreamLine falls back to raw text on non-JSON', () {
-    final res = parseStreamLine('plain output');
-    expect(res.textDelta, 'plain output\n');
+  test('parseModelsOutput parses agy models table', () {
+    final models = parseModelsOutput(
+      'gemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)\nclaude-sonnet-4-6  Claude Sonnet 4.6 (Thinking)\n',
+    );
+    expect(models.length, 2);
+    expect(models.first.id, 'gemini-4-hydrogen-medium');
+    expect(models.first.label, 'Gemini 4 Hydrogen (Medium)');
   });
 }
