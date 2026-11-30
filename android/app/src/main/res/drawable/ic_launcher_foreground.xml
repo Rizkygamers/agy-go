@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:scaleX="0.38"
+        android:scaleY="0.38"
+        android:translateX="19.8"
+        android:translateY="19.8">
+
+        <!-- Clip all color layers to the official Antigravity silhouette -->
+        <clip-path android:pathData="M144.248,149.062C151.748,154.688 162.998,150.938 152.685,140.625C121.748,110.625 128.31,28.125 89.8727,28.125C51.4352,28.125 57.9977,110.625 27.0602,140.625C15.8102,151.875 27.9977,154.688 35.4977,149.062C64.5602,129.375 62.6852,94.6875 89.8727,94.6875C117.06,94.6875 115.185,129.375 144.248,149.062Z" />
+
+        <!-- Base blue -->
+        <path
+            android:pathData="M0,0h180v180h-180z"
+            android:fillColor="#FF3186FF" />
+
+        <!-- Left green glow -->
+        <path android:pathData="M0,0h180v180h-180z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="32"
+                    android:centerY="92"
+                    android:gradientRadius="68"
+                    android:type="radial">
+                    <item android:offset="0" android:color="#FF00B95C" />
+                    <item android:offset="1" android:color="#0000B95C" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Top-left yellow glow -->
+        <path android:pathData="M0,0h180v180h-180z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="72"
+                    android:centerY="36"
+                    android:gradientRadius="56"
+                    android:type="radial">
+                    <item android:offset="0" android:color="#FFFFE432" />
+                    <item android:offset="1" android:color="#00FBBC04" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Right red glow -->
+        <path android:pathData="M0,0h180v180h-180z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="132"
+                    android:centerY="62"
+                    android:gradientRadius="66"
+                    android:type="radial">
+                    <item android:offset="0" android:color="#FFFC413D" />
+                    <item android:offset="1" android:color="#00FC413D" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Bottom-right blue highlight -->
+        <path android:pathData="M0,0h180v180h-180z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="136"
+                    android:centerY="138"
+                    android:gradientRadius="64"
+                    android:type="radial">
+                    <item android:offset="0" android:color="#FF3186FF" />
+                    <item android:offset="1" android:color="#003186FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

@@ -60,6 +60,8 @@ class ChatMessage {
   final bool isUser;
   String text;
   String? status;
+  final List<String> toolLogs = [];
+  bool showLogs = false;
 
   ChatMessage({required this.isUser, required this.text, this.status});
 }
@@ -88,7 +90,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _skipPermissions = false;
   String? _conversationId;
   List<AgyModel> _models = kDefaultModels;
-  List<String> _conversationLines = [];
+  List<AgyConversation> _conversations = [];
   String _searchQuery = '';
   final List<ChatMessage> _messages = [];
   StreamSubscription<AgyEvent>? _sub;
@@ -149,6 +151,10 @@ class _HomeScreenState extends State<HomeScreen> {
           }
           if (chunk.toolStatus != null) {
             last.status = chunk.toolStatus!.isEmpty ? null : chunk.toolStatus;
+            if (chunk.toolStatus!.isNotEmpty &&
+                (last.toolLogs.isEmpty || last.toolLogs.last != chunk.toolStatus)) {
+              last.toolLogs.add(chunk.toolStatus!);
+            }
           }
         }
       });
@@ -190,18 +196,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadConversations() async {
-    try {
-      final out = await _bridge.runOnce(['conversations', 'list'], cwd: _workspace);
-      if (mounted) {
-        setState(() {
-          _conversationLines = out
-              .split('\n')
-              .map((e) => e.trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
-        });
-      }
-    } catch (_) {}
+    final list = await _bridge.fetchConversations(cwd: _workspace);
+    if (mounted) {
+      setState(() => _conversations = list);
+    }
   }
 
   Future<void> _refreshModels() async {
@@ -528,8 +526,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildChatScreen() {
     final wsName = _workspace.split('/').where((e) => e.isNotEmpty).lastOrNull ?? 'sdcard';
-    final filteredSessions = _conversationLines
-        .where((l) => _searchQuery.isEmpty || l.toLowerCase().contains(_searchQuery.toLowerCase()))
+    final filteredSessions = _conversations
+        .where((c) =>
+            _searchQuery.isEmpty ||
+            c.title.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+            c.id.toLowerCase().contains(_searchQuery.toLowerCase()))
         .toList();
 
     return Scaffold(
@@ -688,16 +689,45 @@ class _HomeScreenState extends State<HomeScreen> {
                     : ListView.builder(
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         itemCount: filteredSessions.length,
-                        itemBuilder: (_, i) => ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.chat_bubble_outline, size: 16, color: Colors.grey),
-                          title: Text(
-                            filteredSessions[i],
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12.5),
-                          ),
-                        ),
+                        itemBuilder: (_, i) {
+                          final s = filteredSessions[i];
+                          final active = s.id == _conversationId;
+                          return ListTile(
+                            dense: true,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            selected: active,
+                            selectedTileColor: const Color(0xFF5B8CFF).withOpacity(0.14),
+                            leading: Icon(
+                              Icons.chat_bubble_outline,
+                              size: 16,
+                              color: active ? const Color(0xFF5B8CFF) : Colors.grey,
+                            ),
+                            title: Text(
+                              s.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                            ),
+                            subtitle: Text(
+                              s.modified,
+                              style: const TextStyle(fontSize: 11, color: Colors.grey),
+                            ),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              Navigator.pop(context);
+                              setState(() {
+                                _conversationId = s.id;
+                                _messages.clear();
+                              });
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Melanjutkan sesi: ${s.title}'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                          );
+                        },
                       ),
               ),
             ],
@@ -810,36 +840,100 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (m.status != null && m.status!.isNotEmpty)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1F2733),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+            if ((m.status != null && m.status!.isNotEmpty) || m.toolLogs.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        m.status!,
-                        style: const TextStyle(fontSize: 11.5, color: Colors.amberAccent),
-                        overflow: TextOverflow.ellipsis,
+                    InkWell(
+                      onTap: m.toolLogs.isNotEmpty
+                          ? () => setState(() => m.showLogs = !m.showLogs)
+                          : null,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1F2733),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (m.status != null && m.status!.isNotEmpty) ...[
+                              const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
+                              ),
+                              const SizedBox(width: 8),
+                            ] else ...[
+                              const Icon(Icons.check_circle_outline, size: 14, color: Colors.greenAccent),
+                              const SizedBox(width: 6),
+                            ],
+                            Flexible(
+                              child: Text(
+                                (m.status != null && m.status!.isNotEmpty)
+                                    ? m.status!
+                                    : '${m.toolLogs.length} langkah',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: (m.status != null && m.status!.isNotEmpty)
+                                      ? Colors.amberAccent
+                                      : Colors.grey[300],
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (m.toolLogs.isNotEmpty) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                m.showLogs ? Icons.expand_less : Icons.expand_more,
+                                size: 15,
+                                color: Colors.grey,
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     ),
+                    if (m.showLogs && m.toolLogs.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.only(top: 6),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0D1117),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF262C36)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: m.toolLogs
+                              .map((l) => Text('• $l', style: const TextStyle(fontSize: 11, color: Colors.grey)))
+                              .toList(),
+                        ),
+                      ),
                   ],
                 ),
               ),
             MarkdownBody(
               data: m.text.isEmpty ? '_Menunggu respons..._' : m.text,
               selectable: true,
+              styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+                p: const TextStyle(fontSize: 14, height: 1.45),
+                code: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12.5,
+                  backgroundColor: Color(0xFF0D1117),
+                  color: Color(0xFF8AB4FF),
+                ),
+                codeblockPadding: const EdgeInsets.all(12),
+                codeblockDecoration: BoxDecoration(
+                  color: const Color(0xFF0D1117),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF262C36)),
+                ),
+              ),
             ),
             if (m.text.isNotEmpty)
               Align(

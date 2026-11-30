@@ -32,4 +32,15 @@ void main() {
     expect(models.first.id, 'gemini-4-hydrogen-medium');
     expect(models.first.label, 'Gemini 4 Hydrogen (Medium)');
   });
+
+  test('parseConversationsOutput parses agy conversations list table', () {
+    final convs = parseConversationsOutput(
+      'ID                                    SIZE      MODIFIED          STATUS  TITLE\n'
+      'a9bc66b7-3afc-423e-b14d-307d431e51d6  384.0 KB  2026-11-09 01:49  idle    Read PRD\n',
+    );
+    expect(convs.length, 1);
+    expect(convs.first.id, 'a9bc66b7-3afc-423e-b14d-307d431e51d6');
+    expect(convs.first.title, 'Read PRD');
+    expect(convs.first.modified, '2026-11-09 01:49');
+  });
 }

@@ -30,6 +30,39 @@ class AgyModel {
   const AgyModel(this.id, this.label);
 }
 
+class AgyConversation {
+  final String id;
+  final String modified;
+  final String status;
+  final String title;
+
+  const AgyConversation({
+    required this.id,
+    required this.modified,
+    required this.status,
+    required this.title,
+  });
+}
+
+List<AgyConversation> parseConversationsOutput(String raw) {
+  final list = <AgyConversation>[];
+  final re = RegExp(
+    r'^([0-9a-fA-F-]{36})\s+\S+\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.+)$',
+  );
+  for (final line in raw.split('\n')) {
+    final m = re.firstMatch(line.trim());
+    if (m != null) {
+      list.add(AgyConversation(
+        id: m.group(1)!,
+        modified: m.group(2)!,
+        status: m.group(3)!,
+        title: m.group(4)!.trim(),
+      ));
+    }
+  }
+  return list;
+}
+
 const List<AgyModel> kDefaultModels = [
   AgyModel('gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'),
   AgyModel('gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen (XHigh)'),
@@ -199,6 +232,18 @@ class AgyBridge {
       return parseModelsOutput(out);
     } catch (_) {
       return kDefaultModels;
+    }
+  }
+
+  Future<List<AgyConversation>> fetchConversations({String? cwd}) async {
+    try {
+      final out = await runOnce(
+        ['conversations', 'list', '--sort', 'age', '--limit', '30'],
+        cwd: cwd,
+      );
+      return parseConversationsOutput(out);
+    } catch (_) {
+      return [];
     }
   }
 
