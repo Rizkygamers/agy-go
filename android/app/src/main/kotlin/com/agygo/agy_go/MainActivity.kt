@@ -24,14 +24,46 @@ class MainActivity : FlutterActivity() {
     @Volatile private var activeProcess: Process? = null
 
     private fun binFile(): File = File(filesDir, "bin/agy")
+    private fun glibcDir(): File = File(filesDir, "glibc")
+    private fun ldLinuxFile(): File = File(glibcDir(), "ld-linux-aarch64.so.1")
     private fun appDataDir(): File = File(filesDir, ".gemini/antigravity-cli")
     private fun tokenFile(): File = File(appDataDir(), "antigravity-oauth-token")
+
+    private fun ensureGlibc() {
+        val dir = glibcDir()
+        val ld = ldLinuxFile()
+        if (ld.exists() && ld.canExecute()) return
+        dir.mkdirs()
+        val files = assets.list("glibc") ?: return
+        for (name in files) {
+            val out = File(dir, name)
+            assets.open("glibc/$name").use { input ->
+                out.outputStream().use { output -> input.copyTo(output) }
+            }
+            out.setReadable(true, true)
+            if (name == "ld-linux-aarch64.so.1") {
+                out.setExecutable(true, true)
+            }
+        }
+    }
+
+    private fun buildAgyCmd(args: List<String>): MutableList<String> {
+        ensureGlibc()
+        val cmd = mutableListOf(
+            ldLinuxFile().absolutePath,
+            "--library-path", glibcDir().absolutePath,
+            binFile().absolutePath
+        )
+        cmd.addAll(args)
+        return cmd
+    }
 
     private fun buildEnv(pb: ProcessBuilder) {
         val env = pb.environment()
         env["HOME"] = filesDir.absolutePath
         env["TMPDIR"] = cacheDir.absolutePath
         env["ANTIGRAVITY_APP_DATA_DIR"] = appDataDir().absolutePath
+        env["LD_LIBRARY_PATH"] = glibcDir().absolutePath
         env["PATH"] = "${File(filesDir, "bin").absolutePath}:/system/bin:/system/xbin"
     }
 
@@ -116,8 +148,7 @@ class MainActivity : FlutterActivity() {
                         val cwd = call.argument<String>("cwd") ?: filesDir.absolutePath
                         executor.execute {
                             try {
-                                val cmd = mutableListOf(binFile().absolutePath)
-                                cmd.addAll(args)
+                                val cmd = buildAgyCmd(args)
                                 val pb = ProcessBuilder(cmd)
                                 pb.directory(File(cwd))
                                 pb.redirectErrorStream(true)
@@ -147,11 +178,12 @@ class MainActivity : FlutterActivity() {
 
                         executor.execute {
                             try {
-                                val cmd = mutableListOf(
-                                    binFile().absolutePath,
-                                    "-p", prompt,
-                                    "--output-format", "stream-json",
-                                    "--mode", mode
+                                val cmd = buildAgyCmd(
+                                    listOf(
+                                        "-p", prompt,
+                                        "--output-format", "stream-json",
+                                        "--mode", mode
+                                    )
                                 )
                                 if (!model.isNullOrBlank()) {
                                     cmd.addAll(listOf("--model", model))
