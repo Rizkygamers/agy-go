@@ -595,8 +595,12 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           FilledButton(
             onPressed: () async {
-              final code = codeCtrl.text.trim();
+              var code = codeCtrl.text.trim();
               if (code.isEmpty) return;
+              if (code.startsWith('http')) {
+                final extracted = Uri.tryParse(code)?.queryParameters['code'];
+                if (extracted != null && extracted.isNotEmpty) code = extracted;
+              }
               await _bridge.submitAuthCode(code);
               if (ctx.mounted) Navigator.pop(ctx);
             },

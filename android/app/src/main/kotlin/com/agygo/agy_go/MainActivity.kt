@@ -1,6 +1,7 @@
 package com.agygo.agy_go
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -285,6 +286,14 @@ class MainActivity : FlutterActivity() {
                                         if (!urlSent && trimmed.startsWith("https://accounts.google.com/")) {
                                             urlSent = true
                                             emitEvent("auth_url", trimmed)
+                                            mainHandler.post {
+                                                try {
+                                                    startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                } catch (_: Exception) {}
+                                            }
                                         }
                                         emitEvent("auth_log", trimmed)
                                     }
