@@ -162,15 +162,17 @@ class MainActivity : FlutterActivity() {
 
                     "runOnce" -> {
                         val args = call.argument<List<String>>("args") ?: emptyList()
-                        val cwd = call.argument<String>("cwd") ?: filesDir.absolutePath
+                        val rawCwd = call.argument<String>("cwd") ?: filesDir.absolutePath
+                        val workDir = File(rawCwd).let { if (it.exists() && it.isDirectory) it else filesDir }
                         executor.execute {
                             try {
                                 val cmd = buildAgyCmd(args)
                                 val pb = ProcessBuilder(cmd)
-                                pb.directory(File(cwd))
+                                pb.directory(workDir)
                                 pb.redirectErrorStream(true)
                                 buildEnv(pb)
                                 val proc = pb.start()
+                                proc.outputStream.close()
                                 val output = BufferedReader(InputStreamReader(proc.inputStream)).readText()
                                 val code = proc.waitFor()
                                 mainHandler.post {
@@ -218,7 +220,8 @@ class MainActivity : FlutterActivity() {
                                 }
 
                                 val pb = ProcessBuilder(cmd)
-                                pb.directory(File(cwd))
+                                val workDir = File(cwd).let { if (it.exists() && it.isDirectory) it else filesDir }
+                                pb.directory(workDir)
                                 pb.redirectErrorStream(false)
                                 buildEnv(pb)
 

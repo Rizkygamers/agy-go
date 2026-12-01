@@ -188,6 +188,8 @@ class _HomeScreenState extends State<HomeScreen> {
   List<AgyConversation> _conversations = [];
   String _searchQuery = '';
   String _promptText = '';
+  List<String> _customSkills = [];
+  bool _hasStoragePerm = false;
   final List<PlatformFile> _attachments = [];
   final List<ChatMessage> _messages = [];
   StreamSubscription<AgyEvent>? _sub;
@@ -219,14 +221,18 @@ class _HomeScreenState extends State<HomeScreen> {
             ? savedModel
             : 'gemini-4-hydrogen-medium';
 
+    final hasStorage = await Permission.manageExternalStorage.isGranted || await Permission.storage.isGranted;
+
     setState(() {
       _status = status;
+      _hasStoragePerm = hasStorage;
       _workspace = prefs.getString('workspace') ?? status.defaultWorkspace;
       _mode = prefs.getString('mode') ?? 'auto';
       _model = validSavedModel;
       _effort = prefs.getString('effort') ?? 'auto';
       _skipPermissions = prefs.getBool('skipPermissions') ?? false;
       _showSetup = !status.hasBinary;
+      _customSkills = _listCustomSkills();
     });
 
     _sub = _bridge.events.listen(_handleEvent);
@@ -237,6 +243,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String? _authUrl;
+  String _authLogText = '';
   bool _authInProgress = false;
   bool _downloadingBinary = false;
   int? _downloadPct;
@@ -262,8 +269,14 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     if (event.type == 'auth_url') {
-      _authUrl = event.data;
+      setState(() => _authUrl = event.data);
       launchUrl(Uri.parse(event.data), mode: LaunchMode.externalApplication);
+      return;
+    }
+    if (event.type == 'auth_log') {
+      if (event.data.trim().isNotEmpty) {
+        setState(() => _authLogText = event.data.trim());
+      }
       return;
     }
     if (event.type == 'auth_done') {
@@ -272,7 +285,13 @@ class _HomeScreenState extends State<HomeScreen> {
         if (!mounted) return;
         setState(() => _status = st);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(event.data == 'ok' ? 'Login Google berhasil!' : 'Login gagal/timeout')),
+          SnackBar(
+            content: Text(
+              event.data == 'ok'
+                  ? 'Login Google berhasil!'
+                  : 'Login gagal: ${_authLogText.isNotEmpty ? _authLogText : event.data}',
+            ),
+          ),
         );
       });
       return;
@@ -305,6 +324,7 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           if (_messages.isNotEmpty && !_messages.last.isUser) {
             _messages.last.status = err;
+            _messages.last.toolLogs.add('stderr: $err');
           }
         });
       }
@@ -316,7 +336,10 @@ class _HomeScreenState extends State<HomeScreen> {
           if (event.type == 'error') {
             _messages.last.text += '\n\n> **Error:** ${event.data}';
           } else if (_messages.last.text.isEmpty) {
-            _messages.last.text = '_Selesai tanpa output teks._';
+            final logs = _messages.last.toolLogs.take(5).join('\n');
+            _messages.last.text = logs.isNotEmpty
+                ? '_Selesai tanpa output teks (exit ${event.data})._\n\n```\n$logs\n```'
+                : '_Selesai tanpa output teks (exit ${event.data})._';
           }
         }
       });
@@ -488,11 +511,12 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _scrollToBottom();
 
+    final hasBuiltInEffort = RegExp(r'-(low|medium|high|xhigh)$').hasMatch(_model);
     await _bridge.startTurn(
       prompt: fullPrompt,
       cwd: _workspace,
       model: _model,
-      effort: _effort,
+      effort: hasBuiltInEffort ? 'auto' : _effort,
       mode: _mode,
       conversationId: _conversationId,
       skipPermissions: _skipPermissions,
@@ -633,6 +657,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _requestStorage() async {
     await Permission.manageExternalStorage.request();
     await Permission.storage.request();
+    final granted = await Permission.manageExternalStorage.isGranted || await Permission.storage.isGranted;
+    if (mounted) {
+      setState(() => _hasStoragePerm = granted);
+    }
   }
 
   Future<void> _pickWorkspace() async {
@@ -753,6 +781,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 busy = false;
               });
             }
+            if (mounted) {
+              setState(() => _customSkills = s);
+            }
           }
 
           return SafeArea(
@@ -793,7 +824,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 icon: const Icon(Icons.upload_file, size: 16),
                                 label: const Text('Import'),
                                 onPressed: () async {
-                                  final res = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['md']);
+                                  final res = await FilePicker.platform.pickFiles();
                                   final path = res?.files.single.path;
                                   if (path == null) return;
                                   final fileName = res!.files.single.name.replaceAll('.md', '').toLowerCase();
@@ -1152,7 +1183,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 12),
               _glassSetupCard(
-                done: true,
+                done: _hasStoragePerm,
                 icon: Icons.folder_outlined,
                 iconColor: const Color(0xFFFBBF24),
                 title: '3. Izin Storage HP',
@@ -1970,7 +2001,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final showSlash = _promptText.startsWith('/') && !_promptText.contains(' ');
     final allSlash = <(String, String)>[
       ..._slashCommands,
-      ...(_status != null ? _listCustomSkills().map((s) => ('/$s', 'Custom skill')) : const []),
+      ..._customSkills.map((s) => ('/$s', 'Custom skill')),
     ];
     final slashMatches = showSlash
         ? allSlash
