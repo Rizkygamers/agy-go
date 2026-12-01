@@ -44,9 +44,17 @@ class MainActivity : FlutterActivity() {
                 cert.outputStream().use { output -> input.copyTo(output) }
             }
         }
+        val etcDir = File(filesDir, "glibc_e")
+        if (!etcDir.exists()) {
+            etcDir.mkdirs()
+            File(etcDir, "hosts").writeText("127.0.0.1 localhost\n::1 localhost\n")
+            File(etcDir, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+            File(etcDir, "nsswitch.conf").writeText("hosts: files dns\n")
+        }
         val dir = glibcDir()
         val ld = ldLinuxFile()
-        if (ld.exists() && ld.canExecute()) return
+        val marker = File(dir, ".v2")
+        if (marker.exists() && ld.exists() && ld.canExecute()) return
         dir.mkdirs()
         val files = assets.list("glibc") ?: return
         for (name in files) {
@@ -59,6 +67,7 @@ class MainActivity : FlutterActivity() {
                 out.setExecutable(true, true)
             }
         }
+        marker.writeText("ok")
     }
 
     private fun buildAgyCmd(args: List<String>): MutableList<String> {

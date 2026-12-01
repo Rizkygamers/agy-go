@@ -5,7 +5,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:markdown/markdown.dart' as md;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1932,7 +1931,6 @@ class _HomeScreenState extends State<HomeScreen> {
             MarkdownBody(
               data: m.text.isEmpty ? '_Menunggu respons..._' : m.text,
               selectable: true,
-              builders: {'pre': _CodeBlockBuilder(context)},
               styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
                 p: const TextStyle(fontSize: 14, height: 1.45),
                 code: const TextStyle(
