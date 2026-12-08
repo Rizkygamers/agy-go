@@ -240,7 +240,7 @@ class TokenUsage {
     this.turns = 0,
   });
 
-  static TokenUsage? fromMap(dynamic raw) {
+  static TokenUsage? fromMap(dynamic raw, {dynamic duration, dynamic turns}) {
     if (raw is! Map) return null;
     int i(String k) => ((raw[k] as num?) ?? 0).toInt();
     return TokenUsage(
@@ -249,8 +249,8 @@ class TokenUsage {
       thinking: i('thinking_tokens'),
       cacheRead: i('cache_read_tokens'),
       total: i('total_tokens'),
-      seconds: ((raw['duration_seconds'] as num?) ?? 0).toDouble(),
-      turns: i('num_turns'),
+      seconds: ((duration as num?) ?? (raw['duration_seconds'] as num?) ?? 0).toDouble(),
+      turns: (turns as num?)?.toInt() ?? i('num_turns'),
     );
   }
 
@@ -348,7 +348,7 @@ ParsedStreamChunk parseStreamLine(String raw) {
           finalResponse: '> **Error:** $error',
           toolStatus: '',
           conversationId: convId,
-          usage: TokenUsage.fromMap(res['usage']),
+          usage: TokenUsage.fromMap(res['usage'], duration: res['duration_seconds'], turns: res['num_turns']),
         );
       }
 
@@ -356,7 +356,7 @@ ParsedStreamChunk parseStreamLine(String raw) {
         finalResponse: (response != null && response.isNotEmpty) ? response : null,
         toolStatus: status == 'SUCCESS' ? '' : 'Status: $status',
         conversationId: convId,
-        usage: TokenUsage.fromMap(res['usage']),
+        usage: TokenUsage.fromMap(res['usage'], duration: res['duration_seconds'], turns: res['num_turns']),
       );
     }
 
