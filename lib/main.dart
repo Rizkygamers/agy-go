@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'agy_bridge.dart';
+import 'google_oauth.dart';
 
 void main() {
   runApp(const AgyGoApp());
@@ -163,8 +164,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _sub = _bridge.events.listen(_handleEvent);
     if (status.hasBinary) {
-      _loadConversations();
-      _refreshModels();
+      // ponytail: sequential so only one `agy` runs at a time (avoids app-data lock contention).
+      await _loadConversations();
+      await _refreshModels();
     }
   }
 
@@ -389,12 +391,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_loadingModels) return;
     setState(() => _loadingModels = true);
     final list = await _bridge.fetchModels(cwd: _workspace);
-    if (mounted) {
-      setState(() {
-        _models = list;
-        _loadingModels = false;
-      });
-    }
+    if (!mounted) return;
+    setState(() {
+      _models = list;
+      _loadingModels = false;
+    });
   }
 
   Future<void> _pickAttachments() async {
@@ -427,6 +428,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _attachments.clear();
     }
     setState(() {
+      if (_conversationTitle == null) {
+        _conversationTitle = displayText.length > 48 ? '${displayText.substring(0, 48)}…' : displayText;
+      }
       _isRunning = true;
       _messages.add(ChatMessage(
         isUser: true,
@@ -438,15 +442,27 @@ class _HomeScreenState extends State<HomeScreen> {
     _scrollToBottom();
 
     final hasBuiltInEffort = RegExp(r'-(low|medium|high|xhigh)$').hasMatch(_model);
-    await _bridge.startTurn(
-      prompt: fullPrompt,
-      cwd: _workspace,
-      model: _model,
-      effort: hasBuiltInEffort ? 'auto' : _effort,
-      mode: _mode,
-      conversationId: _conversationId,
-      skipPermissions: _skipPermissions,
-    );
+    try {
+      await _bridge.startTurn(
+        prompt: fullPrompt,
+        cwd: _workspace,
+        model: _model,
+        effort: hasBuiltInEffort ? 'auto' : _effort,
+        mode: _mode,
+        conversationId: _conversationId,
+        skipPermissions: _skipPermissions,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isRunning = false;
+        if (_messages.isNotEmpty && !_messages.last.isUser) {
+          _messages.last
+            ..status = null
+            ..text += '\n\n> **Error:** gagal menjalankan agy: $e';
+        }
+      });
+    }
   }
 
   Future<void> _showDownloadBinaryDialog() async {
@@ -498,67 +514,97 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _startGoogleLogin() async {
     if (_status?.hasBinary != true) return;
+    final oauth = GoogleOAuth.create();
     setState(() {
-      _authUrl = null;
+      _authUrl = oauth.authUrl;
       _authInProgress = true;
     });
-    await _bridge.startLogin();
+    await launchUrl(Uri.parse(oauth.authUrl), mode: LaunchMode.externalApplication);
     if (!mounted) return;
 
     final codeCtrl = TextEditingController();
+    var error = '';
+    var submitting = false;
     await showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Login Google AI Pro'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Browser akan terbuka otomatis untuk login Google. Setelah selesai, copy-paste authorization code ke sini:',
-              style: TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: codeCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Authorization code',
-                border: OutlineInputBorder(),
-                isDense: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Login Google AI Pro'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Browser dibuka untuk login. Setelah selesai, halaman callback menampilkan authorization code — salin lalu tempel di sini:',
+                style: TextStyle(fontSize: 13),
               ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: codeCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Authorization code',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              if (error.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(error, style: const TextStyle(fontSize: 12, color: Color(0xFFFF6B6B))),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => launchUrl(Uri.parse(oauth.authUrl), mode: LaunchMode.externalApplication),
+              child: const Text('Buka Browser'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Tutup'),
+            ),
+            FilledButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      final code = codeCtrl.text.trim();
+                      if (code.isEmpty) return;
+                      setDlg(() {
+                        submitting = true;
+                        error = '';
+                      });
+                      try {
+                        final home = _status?.homeDir;
+                        final email = await oauth.exchange(code, onToken: (json) async {
+                          final tmpPath = (home != null && home.isNotEmpty)
+                              ? '$home/agy-oauth-token.tmp'
+                              : '${Directory.systemTemp.path}/agy-oauth-token.json';
+                          await File(tmpPath).writeAsString(json);
+                          await _bridge.importToken(tmpPath);
+                        });
+                        final status = await _bridge.checkStatus();
+                        if (!mounted) return;
+                        setState(() => _status = status);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(email.isEmpty ? 'Login berhasil!' : 'Login berhasil sebagai $email')),
+                        );
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          setDlg(() {
+                            submitting = false;
+                            error = 'Gagal: $e';
+                          });
+                        }
+                      }
+                    },
+              child: const Text('Kirim Kode'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              if (_authUrl != null) {
-                launchUrl(Uri.parse(_authUrl!), mode: LaunchMode.externalApplication);
-              }
-            },
-            child: const Text('Buka Browser'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Tutup'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              var code = codeCtrl.text.trim();
-              if (code.isEmpty) return;
-              if (code.startsWith('http')) {
-                final extracted = Uri.tryParse(code)?.queryParameters['code'];
-                if (extracted != null && extracted.isNotEmpty) code = extracted;
-              }
-              await _bridge.submitAuthCode(code);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Kirim Kode'),
-          ),
-        ],
       ),
     );
+    if (mounted && _authInProgress) setState(() => _authInProgress = false);
   }
 
   Future<void> _pickAndImport({required bool isBinary}) async {

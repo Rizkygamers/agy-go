@@ -14,6 +14,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.PushbackInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -37,6 +38,20 @@ class MainActivity : FlutterActivity() {
     private fun tokenFile(): File = File(appDataDir(), "antigravity-oauth-token")
 
     private fun ensureGlibc() {
+        val bashFile = File(filesDir, "bin/bash")
+        if (!bashFile.exists()) {
+            bashFile.parentFile?.mkdirs()
+            // ponytail: agy's run_command shells out to `bash`; Android ships mksh only.
+            // Use a real bash if the ROM has one, else fall back to /system/bin/sh.
+            bashFile.writeText(
+                "#!/system/bin/sh\n" +
+                    "for b in /system/bin/bash /system/xbin/bash /vendor/bin/bash; do\n" +
+                    "  [ -x \"\$b\" ] && exec \"\$b\" \"\$@\"\n" +
+                    "done\n" +
+                    "exec /system/bin/sh \"\$@\"\n"
+            )
+            bashFile.setExecutable(true, true)
+        }
         val cert = certFile()
         if (!cert.exists()) {
             cert.parentFile?.mkdirs()
@@ -372,7 +387,6 @@ class MainActivity : FlutterActivity() {
                                 val total = finalConn.contentLengthLong
                                 val tmp = File(cacheDir, "agy.dl")
                                 val rawIn: InputStream = finalConn.inputStream
-                                val isGz = urlStr.lowercase().endsWith(".gz")
                                 val buf = ByteArray(32768)
                                 var downloaded = 0L
                                 var lastPct = -1
@@ -402,7 +416,13 @@ class MainActivity : FlutterActivity() {
                                     override fun close() = rawIn.close()
                                 }
 
-                                val streamIn: InputStream = if (isGz) GZIPInputStream(countingIn) else countingIn
+                                // Detect gzip by magic bytes (0x1f 0x8b), not the URL, so it works through redirects/query strings.
+                                val pushback = PushbackInputStream(countingIn, 2)
+                                val magic = ByteArray(2)
+                                val peeked = pushback.read(magic)
+                                if (peeked > 0) pushback.unread(magic, 0, peeked)
+                                val isGz = peeked == 2 && magic[0] == 0x1f.toByte() && magic[1] == 0x8b.toByte()
+                                val streamIn: InputStream = if (isGz) GZIPInputStream(pushback) else pushback
                                 streamIn.use { input ->
                                     tmp.outputStream().use { output ->
                                         var n: Int

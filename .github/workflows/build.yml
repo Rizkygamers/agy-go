@@ -28,12 +28,18 @@ jobs:
             cp /tmp/agy_tmpl/android/gradlew /tmp/agy_tmpl/android/gradlew.bat android/
             mkdir -p android/gradle/wrapper
             cp -r /tmp/agy_tmpl/android/gradle/wrapper/* android/gradle/wrapper/
-            sed -i 's|gradle-8\.[0-3].*-all\.zip|gradle-8.4-all.zip|g' android/gradle/wrapper/gradle-wrapper.properties
+            sed -i 's|gradle-8\.[0-6].*-all\.zip|gradle-8.7-all.zip|g' android/gradle/wrapper/gradle-wrapper.properties
             chmod +x android/gradlew
           fi
 
       - name: Get dependencies
         run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Test
+        run: flutter test
 
       - name: Build Debug APK
         run: flutter build apk --debug --target-platform android-arm64
