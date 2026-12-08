@@ -6,3 +6,9 @@ build/
 *.iml
 android/.gradle/
 android/local.properties
+
+# Release signing (never commit)
+android/key.properties
+android/app/release.p12
+*.jks
+*.keystore

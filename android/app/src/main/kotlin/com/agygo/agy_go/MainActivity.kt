@@ -29,8 +29,10 @@ class MainActivity : FlutterActivity() {
     private var eventSink: EventChannel.EventSink? = null
     @Volatile private var activeProcess: Process? = null
     @Volatile private var loginProcess: Process? = null
+    private var pendingShare: String? = null
 
     private fun binFile(): File = File(filesDir, "bin/agy")
+    private fun toolsDir(): File = File(filesDir, "tools")
     private fun glibcDir(): File = File(filesDir, "glibc")
     private fun ldLinuxFile(): File = File(glibcDir(), "ld-linux-aarch64.so.1")
     private fun certFile(): File = File(filesDir, "tls/cert.pem")
@@ -68,7 +70,7 @@ class MainActivity : FlutterActivity() {
         }
         val dir = glibcDir()
         val ld = ldLinuxFile()
-        val marker = File(dir, ".v2")
+        val marker = File(dir, ".v3")
         if (marker.exists() && ld.exists() && ld.canExecute()) return
         dir.mkdirs()
         val files = assets.list("glibc") ?: return
@@ -111,6 +113,8 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        pendingShare = extractShare(intent)
+
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -134,9 +138,19 @@ class MainActivity : FlutterActivity() {
                                 "hasBinary" to (bin.exists() && bin.canExecute()),
                                 "hasToken" to (token.exists() && token.length() > 0),
                                 "homeDir" to filesDir.absolutePath,
-                                "defaultWorkspace" to defaultWs
+                                "defaultWorkspace" to defaultWs,
+                                "tools" to listOfNotNull(
+                                    if (File(filesDir, "bin/node").exists()) "node" else null,
+                                    if (File(filesDir, "bin/python3").exists()) "python" else null
+                                )
                             )
                         )
+                    }
+
+                    "getInitialShare" -> {
+                        val share = pendingShare
+                        pendingShare = null
+                        result.success(share)
                     }
 
                     "importBinary" -> {
@@ -255,11 +269,15 @@ class MainActivity : FlutterActivity() {
 
                                 // Stream stderr in a separate thread so stdout never deadlocks
                                 executor.execute {
-                                    BufferedReader(InputStreamReader(proc.errorStream)).use { errReader ->
-                                        var line: String?
-                                        while (errReader.readLine().also { line = it } != null) {
-                                            emitEvent("stderr", line!!)
+                                    try {
+                                        BufferedReader(InputStreamReader(proc.errorStream)).use { errReader ->
+                                            var line: String?
+                                            while (errReader.readLine().also { line = it } != null) {
+                                                emitEvent("stderr", line!!)
+                                            }
                                         }
+                                    } catch (_: Exception) {
+                                        // pipe closes abruptly when the process is killed (stopTurn)
                                     }
                                 }
 
@@ -275,6 +293,7 @@ class MainActivity : FlutterActivity() {
                                     activeProcess = null
                                     stopForegroundService()
                                     emitEvent("done", exitCode.toString())
+                                    AgyForegroundService.notifyDone(this, "Selesai (exit $exitCode)")
                                 }
                             } catch (e: Exception) {
                                 if (activeProcess != null) {
@@ -361,25 +380,8 @@ class MainActivity : FlutterActivity() {
                         executor.execute {
                             var conn: HttpURLConnection? = null
                             try {
-                                var currentUrl = urlStr
-                                var redirects = 0
-                                while (true) {
-                                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                                        instanceFollowRedirects = false
-                                        connectTimeout = 15000
-                                        readTimeout = 30000
-                                    }
-                                    val code = conn.responseCode
-                                    if (code in listOf(301, 302, 303, 307, 308) && redirects < 5) {
-                                        val loc = conn.getHeaderField("Location") ?: break
-                                        conn.disconnect()
-                                        currentUrl = URL(URL(currentUrl), loc).toString()
-                                        redirects++
-                                    } else {
-                                        break
-                                    }
-                                }
-                                val finalConn = conn!!
+                                val finalConn = followRedirects(urlStr)
+                                conn = finalConn
                                 if (finalConn.responseCode !in 200..299) {
                                     emitEvent("dl_done", "error:HTTP ${finalConn.responseCode}")
                                     return@execute
@@ -449,15 +451,132 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "installTool" -> {
+                        val tool = call.argument<String>("tool") ?: ""
+                        val urlStr = call.argument<String>("url") ?: ""
+                        val entry = call.argument<String>("entry") ?: tool
+                        if (tool.isBlank() || urlStr.isBlank()) {
+                            result.error("ARG", "Missing tool/url", null)
+                            return@setMethodCallHandler
+                        }
+                        executor.execute {
+                            var conn: HttpURLConnection? = null
+                            try {
+                                ensureGlibc()
+                                val dest = File(toolsDir(), tool)
+                                if (dest.exists()) dest.deleteRecursively()
+                                dest.mkdirs()
+                                val tmp = File(cacheDir, "$tool.tar.gz")
+
+                                val finalConn = followRedirects(urlStr)
+                                conn = finalConn
+                                if (finalConn.responseCode !in 200..299) {
+                                    emitEvent("tool_done", "error:HTTP ${finalConn.responseCode}")
+                                    return@execute
+                                }
+                                val total = finalConn.contentLengthLong
+                                finalConn.inputStream.use { input ->
+                                    tmp.outputStream().use { output ->
+                                        val buf = ByteArray(32768)
+                                        var downloaded = 0L
+                                        var lastPct = -1
+                                        var n: Int
+                                        while (input.read(buf).also { n = it } != -1) {
+                                            output.write(buf, 0, n)
+                                            downloaded += n
+                                            if (total > 0) {
+                                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                                if (pct != lastPct) {
+                                                    lastPct = pct
+                                                    emitEvent("tool_progress", pct.toString())
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Extract with the ROM's toybox tar (Bionic binary) — no glibc env.
+                                val proc = ProcessBuilder(
+                                    "/system/bin/tar", "xzf", tmp.absolutePath,
+                                    "-C", dest.absolutePath, "--strip-components=1"
+                                ).redirectErrorStream(true).start()
+                                val log = proc.inputStream.bufferedReader().readText()
+                                val code = proc.waitFor()
+                                tmp.delete()
+                                if (code != 0) {
+                                    emitEvent("tool_done", "error:tar exit $code $log")
+                                    return@execute
+                                }
+                                val target = File(dest, "bin/$entry")
+                                if (!target.exists()) {
+                                    emitEvent("tool_done", "error:missing bin/$entry")
+                                    return@execute
+                                }
+                                // Wrapper so the tool runs through the bundled glibc loader
+                                // and lands on PATH (filesDir/bin) for agy's run_command.
+                                val wrapper = File(filesDir, "bin/$entry")
+                                wrapper.parentFile?.mkdirs()
+                                wrapper.writeText(
+                                    "#!/system/bin/sh\n" +
+                                        "exec \"${ldLinuxFile().absolutePath}\" --library-path " +
+                                        "\"${glibcDir().absolutePath}\" \"${target.absolutePath}\" \"\$@\"\n"
+                                )
+                                wrapper.setExecutable(true, true)
+                                emitEvent("tool_done", "ok:$tool")
+                            } catch (e: Exception) {
+                                emitEvent("tool_done", "error:${e.message}")
+                            } finally {
+                                conn?.disconnect()
+                            }
+                        }
+                        result.success(true)
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun followRedirects(urlStr: String): HttpURLConnection {
+        var currentUrl = urlStr
+        var redirects = 0
+        while (true) {
+            val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000
+                readTimeout = 30000
+            }
+            if (c.responseCode in listOf(301, 302, 303, 307, 308) && redirects < 5) {
+                val loc = c.getHeaderField("Location") ?: return c
+                c.disconnect()
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                redirects++
+            } else {
+                return c
+            }
+        }
     }
 
     private fun emitEvent(type: String, data: String) {
         mainHandler.post {
             eventSink?.success(mapOf("type" to type, "data" to data))
         }
+    }
+
+    private fun extractShare(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_PROCESS_TEXT ->
+                intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            else -> null
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractShare(intent)?.let { emitEvent("shared", it) }
     }
 
     private fun startServiceWithStatus(status: String) {

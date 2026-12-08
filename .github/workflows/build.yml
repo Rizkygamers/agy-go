@@ -3,7 +3,11 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -41,11 +45,43 @@ jobs:
       - name: Test
         run: flutter test
 
+      # ---- Release signing (tags only) ----
+      - name: Set up release signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/release.p12
+          cat > android/key.properties <<EOF
+          storeType=PKCS12
+          storeFile=release.p12
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
+
+      # ---- Debug build (branch pushes) ----
       - name: Build Debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: flutter build apk --debug --target-platform android-arm64
 
       - name: Upload Debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
           name: agy-go-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+
+      # ---- Release build + publish (tags) ----
+      - name: Build Release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Rename Release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cp build/app/outputs/flutter-apk/app-release.apk "agy-go-${GITHUB_REF_NAME}.apk"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: agy-go-${{ github.ref_name }}.apk
+          generate_release_notes: true

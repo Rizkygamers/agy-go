@@ -7,12 +7,14 @@ class AgyStatus {
   final bool hasToken;
   final String homeDir;
   final String defaultWorkspace;
+  final List<String> tools;
 
   const AgyStatus({
     required this.hasBinary,
     required this.hasToken,
     required this.homeDir,
     required this.defaultWorkspace,
+    this.tools = const [],
   });
 
   factory AgyStatus.fromMap(Map<dynamic, dynamic> map) => AgyStatus(
@@ -20,6 +22,7 @@ class AgyStatus {
         hasToken: map['hasToken'] == true,
         homeDir: (map['homeDir'] as String?) ?? '',
         defaultWorkspace: (map['defaultWorkspace'] as String?) ?? '/sdcard',
+        tools: ((map['tools'] as List?) ?? const []).map((e) => e.toString()).toList(),
       );
 }
 
@@ -54,6 +57,95 @@ class AgyPlugin {
     required this.enabled,
     this.description = '',
   });
+}
+
+class AgyMcp {
+  final String name;
+  final String type;
+  final String status;
+  final String target;
+
+  const AgyMcp({
+    required this.name,
+    required this.type,
+    required this.status,
+    required this.target,
+  });
+
+  bool get enabled => status.toLowerCase() == 'enabled';
+}
+
+/// Parses the fixed-width table from `agy mcp list`.
+List<AgyMcp> parseMcpList(String raw) {
+  final out = <AgyMcp>[];
+  final re = RegExp(r'^(\S+)\s{2,}(\S+)\s{2,}(\S+)\s{2,}(.*)$');
+  for (final line in raw.split('\n')) {
+    final m = re.firstMatch(line.trimRight());
+    if (m == null) continue;
+    if (m.group(1)!.toUpperCase() == 'NAME') continue;
+    out.add(AgyMcp(
+      name: m.group(1)!,
+      type: m.group(2)!,
+      status: m.group(3)!,
+      target: m.group(4)!.trim(),
+    ));
+  }
+  return out;
+}
+
+class UsageBucket {
+  final String name;
+  final String window;
+  final double remaining; // 0..1
+  final String resetTime;
+  final String description;
+
+  const UsageBucket({
+    required this.name,
+    this.window = '',
+    required this.remaining,
+    this.resetTime = '',
+    this.description = '',
+  });
+}
+
+class UsageGroup {
+  final String name;
+  final String description;
+  final List<UsageBucket> buckets;
+
+  const UsageGroup({required this.name, this.description = '', required this.buckets});
+}
+
+/// Parses `agy usage --json` -> `command.data.groups[].buckets[]`.
+List<UsageGroup> parseUsageGroups(String raw) {
+  try {
+    final decoded = jsonDecode(raw);
+    final command = (decoded is Map) ? decoded['command'] : null;
+    final data = (command is Map) ? command['data'] : null;
+    final groups = (data is Map) ? data['groups'] : null;
+    if (groups is! List) return [];
+    return groups.map((g) {
+      final gm = g as Map;
+      final buckets = (gm['buckets'] as List? ?? []).map((b) {
+        final bm = b as Map;
+        return UsageBucket(
+          name: (bm['name'] ?? '').toString(),
+          window: (bm['window'] ?? '').toString(),
+          remaining: ((bm['remaining_fraction'] as num?) ?? 0).toDouble(),
+          resetTime: (bm['reset_time'] ?? '').toString(),
+          description: (bm['description'] ?? '').toString(),
+        );
+      }).toList();
+      return UsageGroup(
+        name: (gm['name'] ?? '').toString(),
+        description: (gm['description'] ?? '').toString(),
+        buckets: buckets,
+      );
+    }).toList();
+  } catch (_) {
+    return [];
+  }
 }
 
 List<AgyPlugin> parsePluginsOutput(String raw) {
@@ -129,17 +221,73 @@ class AgyEvent {
   const AgyEvent(this.type, this.data);
 }
 
+class TokenUsage {
+  final int input;
+  final int output;
+  final int thinking;
+  final int cacheRead;
+  final int total;
+  final double seconds;
+  final int turns;
+
+  const TokenUsage({
+    this.input = 0,
+    this.output = 0,
+    this.thinking = 0,
+    this.cacheRead = 0,
+    this.total = 0,
+    this.seconds = 0,
+    this.turns = 0,
+  });
+
+  static TokenUsage? fromMap(dynamic raw) {
+    if (raw is! Map) return null;
+    int i(String k) => ((raw[k] as num?) ?? 0).toInt();
+    return TokenUsage(
+      input: i('input_tokens'),
+      output: i('output_tokens'),
+      thinking: i('thinking_tokens'),
+      cacheRead: i('cache_read_tokens'),
+      total: i('total_tokens'),
+      seconds: ((raw['duration_seconds'] as num?) ?? 0).toDouble(),
+      turns: i('num_turns'),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'input': input,
+        'output': output,
+        'thinking': thinking,
+        'cacheRead': cacheRead,
+        'total': total,
+        'seconds': seconds,
+        'turns': turns,
+      };
+
+  factory TokenUsage.fromJson(Map<String, dynamic> m) => TokenUsage(
+        input: (m['input'] as num?)?.toInt() ?? 0,
+        output: (m['output'] as num?)?.toInt() ?? 0,
+        thinking: (m['thinking'] as num?)?.toInt() ?? 0,
+        cacheRead: (m['cacheRead'] as num?)?.toInt() ?? 0,
+        total: (m['total'] as num?)?.toInt() ?? 0,
+        seconds: (m['seconds'] as num?)?.toDouble() ?? 0,
+        turns: (m['turns'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class ParsedStreamChunk {
   final String? textDelta;
   final String? finalResponse;
   final String? toolStatus;
   final String? conversationId;
+  final TokenUsage? usage;
 
   const ParsedStreamChunk({
     this.textDelta,
     this.finalResponse,
     this.toolStatus,
     this.conversationId,
+    this.usage,
   });
 }
 
@@ -200,6 +348,7 @@ ParsedStreamChunk parseStreamLine(String raw) {
           finalResponse: '> **Error:** $error',
           toolStatus: '',
           conversationId: convId,
+          usage: TokenUsage.fromMap(res['usage']),
         );
       }
 
@@ -207,6 +356,7 @@ ParsedStreamChunk parseStreamLine(String raw) {
         finalResponse: (response != null && response.isNotEmpty) ? response : null,
         toolStatus: status == 'SUCCESS' ? '' : 'Status: $status',
         conversationId: convId,
+        usage: TokenUsage.fromMap(res['usage']),
       );
     }
 
@@ -336,4 +486,31 @@ class AgyBridge {
   Future<void> downloadBinary(String url) async {
     await _methods.invokeMethod('downloadBinary', {'url': url});
   }
+
+  Future<void> installTool(String tool, String url, String entry) async {
+    await _methods.invokeMethod('installTool', {
+      'tool': tool,
+      'url': url,
+      'entry': entry,
+    });
+  }
+
+  Future<String?> getInitialShare() =>
+      _methods.invokeMethod<String>('getInitialShare');
+
+  Future<String> fetchUsage() => runOnce(['usage', '--json']);
+
+  Future<String> fetchMcpList() => runOnce(['mcp', 'list']);
+
+  Future<String> addMcp({required String name, required String target, String type = 'auto'}) {
+    final cmd = ['mcp', 'add'];
+    if (type == 'http' || type == 'stdio') cmd.addAll(['--type', type]);
+    cmd.addAll([name, target]);
+    return runOnce(cmd);
+  }
+
+  Future<String> removeMcp(String name) => runOnce(['mcp', 'remove', name]);
+
+  Future<String> setMcpEnabled(String name, bool enable) =>
+      runOnce(['mcp', enable ? 'enable' : 'disable', name]);
 }

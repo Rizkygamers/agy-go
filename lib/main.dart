@@ -15,8 +15,15 @@ void main() {
   runApp(const AgyGoApp());
 }
 
-class AgyGoApp extends StatelessWidget {
+class AgyGoApp extends StatefulWidget {
   const AgyGoApp({super.key});
+
+  @override
+  State<AgyGoApp> createState() => _AgyGoAppState();
+}
+
+class _AgyGoAppState extends State<AgyGoApp> {
+  bool _splashDone = false;
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +57,134 @@ class AgyGoApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const HomeScreen(),
+      home: Stack(
+        children: [
+          const HomeScreen(),
+          if (!_splashDone)
+            _SplashScreen(onDone: () => setState(() => _splashDone = true)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Animated logo intro shown on cold start; fades itself out then calls [onDone].
+class _SplashScreen extends StatefulWidget {
+  final VoidCallback onDone;
+  const _SplashScreen({required this.onDone});
+
+  @override
+  State<_SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<_SplashScreen> with TickerProviderStateMixin {
+  late final AnimationController _intro;
+  late final AnimationController _glow;
+  late final AnimationController _exit;
+
+  late final Animation<double> _logoScale = Tween<double>(begin: 0.4, end: 1.0)
+      .animate(CurvedAnimation(parent: _intro, curve: Curves.elasticOut));
+  late final Animation<double> _logoFade =
+      CurvedAnimation(parent: _intro, curve: const Interval(0.0, 0.35, curve: Curves.easeOut));
+  late final Animation<double> _textFade =
+      CurvedAnimation(parent: _intro, curve: const Interval(0.45, 1.0, curve: Curves.easeOut));
+  late final Animation<Offset> _textSlide = Tween<Offset>(begin: const Offset(0, 0.5), end: Offset.zero)
+      .animate(CurvedAnimation(parent: _intro, curve: const Interval(0.45, 1.0, curve: Curves.easeOutCubic)));
+
+  @override
+  void initState() {
+    super.initState();
+    _intro = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+    _glow = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))
+      ..repeat(reverse: true);
+    _exit = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
+    _intro.forward();
+    _runExit();
+  }
+
+  Future<void> _runExit() async {
+    await Future<void>.delayed(const Duration(milliseconds: 1700));
+    if (!mounted) return;
+    await _exit.forward();
+    if (mounted) widget.onDone();
+  }
+
+  @override
+  void dispose() {
+    _intro.dispose();
+    _glow.dispose();
+    _exit.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: ReverseAnimation(_exit),
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF1A1F2B), Color(0xFF0C0E14)],
+          ),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedBuilder(
+                animation: Listenable.merge([_logoScale, _glow]),
+                builder: (context, child) {
+                  return Opacity(
+                    opacity: _logoFade.value,
+                    child: Transform.scale(
+                      scale: _logoScale.value,
+                      child: Container(
+                        width: 118,
+                        height: 118,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(30),
+                          gradient: const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF5B8CFF), Color(0xFF7C4DFF)],
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF5B8CFF).withOpacity(0.18 + 0.22 * _glow.value),
+                              blurRadius: 40,
+                              spreadRadius: 6,
+                            ),
+                          ],
+                        ),
+                        child: const Icon(Icons.bolt, color: Colors.white, size: 62),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 26),
+              FadeTransition(
+                opacity: _textFade,
+                child: SlideTransition(
+                  position: _textSlide,
+                  child: const Column(
+                    children: [
+                      Text('agy-go',
+                          style: TextStyle(
+                              fontSize: 30, fontWeight: FontWeight.w700, letterSpacing: 1.2, color: Colors.white)),
+                      SizedBox(height: 6),
+                      Text('Antigravity tanpa Termux',
+                          style: TextStyle(fontSize: 12.5, color: Color(0xFF9AA3B2), letterSpacing: 0.3)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -62,6 +196,7 @@ class ChatMessage {
   final List<String> attachments;
   final List<String> toolLogs;
   bool showLogs = false;
+  TokenUsage? usage;
 
   ChatMessage({
     required this.isUser,
@@ -69,6 +204,7 @@ class ChatMessage {
     this.status,
     this.attachments = const [],
     List<String>? toolLogs,
+    this.usage,
   }) : toolLogs = toolLogs ?? [];
 
   Map<String, dynamic> toJson() => {
@@ -76,6 +212,7 @@ class ChatMessage {
         'text': text,
         'attachments': attachments,
         'toolLogs': toolLogs,
+        if (usage != null) 'usage': usage!.toJson(),
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> map) => ChatMessage(
@@ -83,6 +220,9 @@ class ChatMessage {
         text: (map['text'] as String?) ?? '',
         attachments: (map['attachments'] as List?)?.map((e) => e.toString()).toList() ?? const [],
         toolLogs: (map['toolLogs'] as List?)?.map((e) => e.toString()).toList(),
+        usage: map['usage'] is Map<String, dynamic>
+            ? TokenUsage.fromJson(map['usage'] as Map<String, dynamic>)
+            : null,
       );
 }
 
@@ -116,10 +256,12 @@ class _HomeScreenState extends State<HomeScreen> {
   String _searchQuery = '';
   String _promptText = '';
   List<String> _customSkills = [];
+  List<String> _recentWorkspaces = [];
   bool _hasStoragePerm = false;
   final List<PlatformFile> _attachments = [];
   final List<ChatMessage> _messages = [];
   StreamSubscription<AgyEvent>? _sub;
+  Timer? _streamFlushTimer;
 
   static const _efforts = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
   static const _slashCommands = [
@@ -160,9 +302,12 @@ class _HomeScreenState extends State<HomeScreen> {
       _skipPermissions = prefs.getBool('skipPermissions') ?? false;
       _showSetup = !status.hasBinary;
       _customSkills = _listCustomSkills();
+      _recentWorkspaces = prefs.getStringList('recent_workspaces') ?? [];
     });
 
     _sub = _bridge.events.listen(_handleEvent);
+    Permission.notification.request();
+    _checkInitialShare();
     if (status.hasBinary) {
       // ponytail: sequential so only one `agy` runs at a time (avoids app-data lock contention).
       await _loadConversations();
@@ -175,6 +320,14 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _authInProgress = false;
   bool _downloadingBinary = false;
   int? _downloadPct;
+  String? _installingTool;
+  int? _toolPct;
+
+  static const _toolUrls = {
+    'node': 'https://nodejs.org/dist/v22.11.0/node-v22.11.0-linux-arm64.tar.gz',
+    'python':
+        'https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.11.18%2B20261201-aarch64-unknown-linux-gnu-install_only.tar.gz',
+  };
 
   void _handleEvent(AgyEvent event) {
     if (!mounted) return;
@@ -196,9 +349,42 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       return;
     }
+    if (event.type == 'tool_progress') {
+      setState(() => _toolPct = int.tryParse(event.data));
+      return;
+    }
+    if (event.type == 'tool_done') {
+      final tool = _installingTool;
+      setState(() {
+        _installingTool = null;
+        _toolPct = null;
+      });
+      _bridge.checkStatus().then((st) {
+        if (!mounted) return;
+        setState(() => _status = st);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(event.data.startsWith('ok')
+                ? 'Tool $tool berhasil diinstall!'
+                : 'Install $tool gagal: ${event.data}'),
+          ),
+        );
+      });
+      return;
+    }
     if (event.type == 'auth_url') {
       setState(() => _authUrl = event.data);
       launchUrl(Uri.parse(event.data), mode: LaunchMode.externalApplication);
+      return;
+    }
+    if (event.type == 'shared') {
+      if (event.data.trim().isNotEmpty) {
+        setState(() {
+          _promptCtrl.text = event.data.trim();
+          _promptText = event.data.trim();
+          _showSetup = false;
+        });
+      }
       return;
     }
     if (event.type == 'auth_log') {
@@ -226,26 +412,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (event.type == 'stdout') {
       final chunk = parseStreamLine(event.data);
-      setState(() {
-        if (chunk.conversationId != null) {
-          _conversationId = chunk.conversationId;
+      if (chunk.conversationId != null) _conversationId = chunk.conversationId;
+      final last = _messages.isNotEmpty && !_messages.last.isUser ? _messages.last : null;
+      if (last != null) {
+        if (chunk.textDelta != null) last.text += chunk.textDelta!;
+        if (chunk.finalResponse != null && last.text.isEmpty) {
+          last.text = chunk.finalResponse!;
         }
-        final last = _messages.isNotEmpty && !_messages.last.isUser ? _messages.last : null;
-        if (last != null) {
-          if (chunk.textDelta != null) last.text += chunk.textDelta!;
-          if (chunk.finalResponse != null && last.text.isEmpty) {
-            last.text = chunk.finalResponse!;
-          }
-          if (chunk.toolStatus != null) {
-            last.status = chunk.toolStatus!.isEmpty ? null : chunk.toolStatus;
-            if (chunk.toolStatus!.isNotEmpty &&
-                (last.toolLogs.isEmpty || last.toolLogs.last != chunk.toolStatus)) {
-              last.toolLogs.add(chunk.toolStatus!);
-            }
+        if (chunk.usage != null) last.usage = chunk.usage!;
+        if (chunk.toolStatus != null) {
+          last.status = chunk.toolStatus!.isEmpty ? null : chunk.toolStatus;
+          if (chunk.toolStatus!.isNotEmpty &&
+              (last.toolLogs.isEmpty || last.toolLogs.last != chunk.toolStatus)) {
+            last.toolLogs.add(chunk.toolStatus!);
           }
         }
-      });
-      _scrollToBottom();
+      }
+      // Coalesce rapid token deltas: mutate the model now, redraw at most every
+      // ~66ms. Keeps streaming smooth without changing the layout.
+      _scheduleStreamFlush();
     } else if (event.type == 'stderr') {
       final err = event.data.trim();
       if (err.isNotEmpty && !err.startsWith('warning:')) {
@@ -257,6 +442,7 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     } else if (event.type == 'done' || event.type == 'error') {
+      _streamFlushTimer?.cancel();
       setState(() {
         _isRunning = false;
         if (_messages.isNotEmpty && !_messages.last.isUser) {
@@ -368,6 +554,27 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     }
+  }
+
+  void _scheduleStreamFlush() {
+    if (_streamFlushTimer?.isActive ?? false) return;
+    _streamFlushTimer = Timer(const Duration(milliseconds: 66), () {
+      if (!mounted) return;
+      setState(() {});
+      _followStream();
+    });
+  }
+
+  /// Auto-scroll during streaming: jump instead of animating (cheap, no churn),
+  /// and only when the user is already near the bottom.
+  void _followStream() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollCtrl.hasClients) return;
+      final pos = _scrollCtrl.position;
+      if (pos.maxScrollExtent - pos.pixels < 160) {
+        _scrollCtrl.jumpTo(pos.maxScrollExtent);
+      }
+    });
   }
 
   void _scrollToBottom() {
@@ -512,6 +719,16 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _installTool(String tool) async {
+    final url = _toolUrls[tool];
+    if (url == null || _installingTool != null) return;
+    setState(() {
+      _installingTool = tool;
+      _toolPct = null;
+    });
+    await _bridge.installTool(tool, url, tool == 'python' ? 'python3' : tool);
+  }
+
   Future<void> _startGoogleLogin() async {
     if (_status?.hasBinary != true) return;
     final oauth = GoogleOAuth.create();
@@ -639,12 +856,406 @@ class _HomeScreenState extends State<HomeScreen> {
     final dir = await FilePicker.platform.getDirectoryPath();
     if (dir == null) return;
     await _savePref('workspace', dir);
-    setState(() => _workspace = dir);
+    final recent = <String>[dir, ..._recentWorkspaces.where((w) => w != dir)].take(5).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('recent_workspaces', recent);
+    setState(() {
+      _workspace = dir;
+      _recentWorkspaces = recent;
+    });
   }
 
   Future<void> _savePref(String key, String value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(key, value);
+  }
+
+  Future<void> _checkInitialShare() async {
+    final share = await _bridge.getInitialShare();
+    if (share != null && share.trim().isNotEmpty && mounted) {
+      setState(() {
+        _promptCtrl.text = share.trim();
+        _promptText = share.trim();
+        _showSetup = false;
+      });
+    }
+  }
+
+  Map<String, dynamic>? _readToken() {
+    final home = _status?.homeDir;
+    if (home == null || home.isEmpty) return null;
+    final f = File('$home/.gemini/antigravity-cli/antigravity-oauth-token');
+    if (!f.existsSync()) return null;
+    try {
+      return jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _logout() async {
+    final home = _status?.homeDir;
+    if (home == null) return;
+    final f = File('$home/.gemini/antigravity-cli/antigravity-oauth-token');
+    if (f.existsSync()) await f.delete();
+    final st = await _bridge.checkStatus();
+    if (mounted) setState(() => _status = st);
+  }
+
+  Widget _infoRow(String k, String v) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 130, child: Text(k, style: const TextStyle(fontSize: 12.5, color: Color(0xFF9AA3B2)))),
+            Expanded(child: Text(v, style: const TextStyle(fontSize: 12.5))),
+          ],
+        ),
+      );
+
+  Future<void> _showAccountSheet() async {
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) {
+        final tok = _readToken();
+        final token = (tok?['token'] as Map?) ?? const {};
+        final email = (tok?['id_token_email'] as String?)?.trim();
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Akun Google', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 12),
+                _infoRow('Email', (email == null || email.isEmpty) ? '(belum login)' : email),
+                _infoRow('Metode', (tok?['auth_method'] as String?) ?? '-'),
+                _infoRow('Token kedaluwarsa', (token['expiry'] as String?) ?? '-'),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: tok == null
+                            ? null
+                            : () {
+                                Navigator.pop(ctx);
+                                _logout();
+                              },
+                        child: const Text('Logout'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          setState(() => _showSetup = true);
+                        },
+                        child: const Text('Kelola di Setup'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String? _prettyJson(String raw) {
+    try {
+      return JsonEncoder.withIndent('  ').convert(jsonDecode(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _showUsageSheet() async {
+    String raw;
+    try {
+      raw = await _bridge.fetchUsage();
+    } catch (e) {
+      raw = 'Gagal: $e';
+    }
+    final groups = parseUsageGroups(raw);
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Text('Usage / Kuota', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.refresh),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showUsageSheet();
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              if (groups.isEmpty)
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: SelectableText(_prettyJson(raw) ?? raw.trim(), style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final g in groups) ...[
+                        Text(g.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                        if (g.description.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(g.description, style: const TextStyle(fontSize: 11, color: Color(0xFF9AA3B2))),
+                          ),
+                        for (final b in g.buckets) _usageBar(b),
+                        const SizedBox(height: 14),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _usageBar(UsageBucket b) {
+    final frac = b.remaining.clamp(0.0, 1.0).toDouble();
+    final pct = (frac * 100).round();
+    final color = frac > 0.5
+        ? const Color(0xFF4ADE80)
+        : frac > 0.2
+            ? const Color(0xFFFBBF24)
+            : const Color(0xFFFF6B6B);
+    final reset = _formatReset(b.resetTime);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(b.name, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500))),
+              Text('$pct%', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color)),
+            ],
+          ),
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: frac,
+              minHeight: 8,
+              backgroundColor: const Color(0xFF2A3040),
+              valueColor: AlwaysStoppedAnimation<Color>(color),
+            ),
+          ),
+          if (reset.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text('Reset: $reset', style: const TextStyle(fontSize: 10.5, color: Color(0xFF9AA3B2))),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _formatReset(String iso) {
+    if (iso.isEmpty) return '';
+    final dt = DateTime.tryParse(iso);
+    if (dt == null) return iso;
+    final l = dt.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${l.year}-${two(l.month)}-${two(l.day)} ${two(l.hour)}:${two(l.minute)}';
+  }
+
+  Future<List<AgyMcp>> _loadMcp() async {
+    try {
+      return parseMcpList(await _bridge.fetchMcpList());
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<String?> _showAddMcpDialog() {
+    final nameCtrl = TextEditingController();
+    final targetCtrl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tambah MCP Server'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nama (unik)')),
+            const SizedBox(height: 8),
+            TextField(controller: targetCtrl, decoration: const InputDecoration(labelText: 'Command atau URL')),
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('http/https otomatis; sisanya command stdio.', style: TextStyle(fontSize: 11, color: Colors.grey)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          FilledButton(
+            onPressed: () async {
+              final name = nameCtrl.text.trim();
+              final target = targetCtrl.text.trim();
+              if (name.isEmpty || target.isEmpty) return;
+              final res = await _bridge.addMcp(name: name, target: target);
+              if (ctx.mounted) Navigator.pop(ctx, res);
+            },
+            child: const Text('Tambah'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showMcpSheet() async {
+    var servers = await _loadMcp();
+    var busy = false;
+    if (!mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          Future<void> reload() async {
+            setSheet(() => busy = true);
+            final s = await _loadMcp();
+            if (ctx.mounted) setSheet(() {
+              servers = s;
+              busy = false;
+            });
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text('MCP Servers', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                      const Spacer(),
+                      if (busy)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 8),
+                          child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.add),
+                        onPressed: () async {
+                          final res = await _showAddMcpDialog();
+                          if (res != null) reload();
+                        },
+                      ),
+                      IconButton(icon: const Icon(Icons.refresh), onPressed: reload),
+                    ],
+                  ),
+                  if (servers.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 18),
+                      child: Text('Belum ada MCP server.', style: TextStyle(color: Colors.grey)),
+                    )
+                  else
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final s in servers)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: IconButton(
+                                icon: const Icon(Icons.delete_outline, size: 18),
+                                onPressed: busy
+                                    ? null
+                                    : () async {
+                                        setSheet(() => busy = true);
+                                        await _bridge.removeMcp(s.name);
+                                        await reload();
+                                      },
+                              ),
+                              title: Text('${s.name}  ·  ${s.type}'),
+                              subtitle: Text(s.target, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              trailing: Switch(
+                                value: s.enabled,
+                                onChanged: busy
+                                    ? null
+                                    : (v) async {
+                                        setSheet(() => busy = true);
+                                        await _bridge.setMcpEnabled(s.name, v);
+                                        await reload();
+                                      },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showWorkspaceSheet() async {
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.create_new_folder_outlined),
+              title: const Text('Pilih folder lain...'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickWorkspace();
+              },
+            ),
+            if (_recentWorkspaces.isNotEmpty) const Divider(height: 1),
+            for (final w in _recentWorkspaces)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.folder_outlined, size: 20),
+                title: Text(w, maxLines: 1, overflow: TextOverflow.ellipsis),
+                selected: w == _workspace,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await _savePref('workspace', w);
+                  if (mounted) setState(() => _workspace = w);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   String _modelLabel(String id) {
@@ -1022,6 +1633,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _streamFlushTimer?.cancel();
     _promptCtrl.dispose();
     _searchCtrl.dispose();
     _scrollCtrl.dispose();
@@ -1162,6 +1774,48 @@ class _HomeScreenState extends State<HomeScreen> {
                 subtitle: 'Akses folder project di /sdcard',
                 actions: [
                   _pillActionBtn(label: 'Izinkan', onTap: _requestStorage),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _glassSetupCard(
+                done: s.tools.contains('node') && s.tools.contains('python'),
+                icon: Icons.extension_outlined,
+                iconColor: const Color(0xFFC084FC),
+                title: '4. Tools (opsional)',
+                subtitle: 'Node.js & Python 3 buat jalanin skrip/plugin agy',
+                extra: _installingTool != null
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: LinearProgressIndicator(
+                                value: _toolPct != null ? _toolPct! / 100.0 : null,
+                                minHeight: 6,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              'Install $_installingTool${_toolPct != null ? '... $_toolPct%' : '...'}',
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF9AA3B2)),
+                            ),
+                          ],
+                        ),
+                      )
+                    : null,
+                actions: [
+                  for (final t in const [('node', 'Node.js'), ('python', 'Python 3')]) ...[
+                    _pillActionBtn(
+                      label: s.tools.contains(t.$1) ? '✓ ${t.$2}' : 'Install ${t.$2}',
+                      primary: !s.tools.contains(t.$1),
+                      onTap: (_installingTool != null || s.tools.contains(t.$1))
+                          ? null
+                          : () => _installTool(t.$1),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                 ],
               ),
               const SizedBox(height: 24),
@@ -1484,7 +2138,10 @@ class _HomeScreenState extends State<HomeScreen> {
               leading: const Icon(Icons.folder_outlined, size: 20),
               title: const Text('Workspace'),
               subtitle: Text(_workspace, maxLines: 1, overflow: TextOverflow.ellipsis),
-              onTap: _pickWorkspace,
+              onTap: () {
+                Navigator.pop(context);
+                _showWorkspaceSheet();
+              },
             ),
             ListTile(
               dense: true,
@@ -1504,6 +2161,36 @@ class _HomeScreenState extends State<HomeScreen> {
               onTap: () {
                 Navigator.pop(context);
                 _exportChatMarkdown();
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.account_circle_outlined, size: 20),
+              title: const Text('Akun Google'),
+              subtitle: const Text('Email, status token, logout'),
+              onTap: () {
+                Navigator.pop(context);
+                _showAccountSheet();
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.data_usage_outlined, size: 20),
+              title: const Text('Usage / Kuota'),
+              subtitle: const Text('Sisa kuota Google AI Pro'),
+              onTap: () {
+                Navigator.pop(context);
+                _showUsageSheet();
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.hub_outlined, size: 20),
+              title: const Text('MCP Servers'),
+              subtitle: const Text('Kelola koneksi Model Context Protocol'),
+              onTap: () {
+                Navigator.pop(context);
+                _showMcpSheet();
               },
             ),
             const Divider(height: 16),
@@ -1620,34 +2307,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                InkWell(
-                  onTap: () async {
-                    final next = !_skipPermissions;
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setBool('skipPermissions', next);
-                    setState(() => _skipPermissions = next);
-                  },
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _skipPermissions ? Icons.verified_user_outlined : Icons.shield_outlined,
-                          size: 14,
-                          color: _skipPermissions ? const Color(0xFF4ADE80) : const Color(0xFF9AA3B2),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _skipPermissions ? 'Auto-approve' : 'Workspace write',
-                          style: const TextStyle(fontSize: 13, color: Color(0xFFD0D6E0)),
-                        ),
-                        const Icon(Icons.keyboard_arrow_down, size: 16, color: Color(0xFF9AA3B2)),
-                      ],
-                    ),
-                  ),
-                ),
               ],
             ),
             const SizedBox(height: 22),
@@ -1755,6 +2414,14 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+  }
+
+  String _usageLine(TokenUsage u) {
+    String k(int n) => n >= 1000 ? '${(n / 1000).toStringAsFixed(1)}k' : '$n';
+    final secs = u.seconds >= 1 ? ' · ${u.seconds.toStringAsFixed(1)}s' : '';
+    return '↑ ${k(u.input)} masuk · ↓ ${k(u.output)} keluar'
+        '${u.thinking > 0 ? ' · ${k(u.thinking)} pikir' : ''}'
+        ' · ${k(u.total)} total$secs';
   }
 
   Widget _buildMessageItem(ChatMessage m) {
@@ -1920,6 +2587,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
+            if (m.usage != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _usageLine(m.usage!),
+                  style: const TextStyle(fontSize: 10.5, color: Color(0xFF7C8698)),
+                ),
+              ),
             if (m.text.isNotEmpty)
               Align(
                 alignment: Alignment.centerRight,
@@ -2051,7 +2726,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 Expanded(
                   child: TextField(
                     controller: _promptCtrl,
-                    onChanged: (v) => setState(() => _promptText = v),
+                    onChanged: (v) {
+                      // Only rebuild for the slash-command menu; normal typing
+                      // is handled by the TextField's own controller.
+                      final wasSlash = _promptText.startsWith('/') && !_promptText.contains(' ');
+                      _promptText = v;
+                      final isSlash = v.startsWith('/') && !v.contains(' ');
+                      if (wasSlash || isSlash) setState(() {});
+                    },
                     minLines: 1,
                     maxLines: 5,
                     textInputAction: TextInputAction.newline,
@@ -2070,8 +2752,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     key: ValueKey(_isRunning),
                     onPressed: _isRunning ? _bridge.stopTurn : () => _sendPrompt(),
                     style: IconButton.styleFrom(
-                      backgroundColor: _isRunning ? Colors.redAccent : const Color(0xFF343B4D),
-                      minimumSize: const Size(40, 40),
+                      backgroundColor: _isRunning ? Colors.redAccent : const Color(0xFF5B8CFF),
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(42, 42),
                     ),
                     icon: Icon(_isRunning ? Icons.stop : Icons.arrow_upward, size: 20),
                   ),
