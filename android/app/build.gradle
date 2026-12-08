@@ -23,6 +23,12 @@ android {
         jvmTarget = JavaVersion.VERSION_17
     }
 
+    lint {
+        // targetSdk 28 is intentional (execve of bundled binary); silence the
+        // Play-only warning so the release APK can be built for GitHub Releases.
+        disable 'ExpiredTargetSdkVersion'
+    }
+
     signingConfigs {
         release {
             if (keystorePropertiesFile.exists()) {
