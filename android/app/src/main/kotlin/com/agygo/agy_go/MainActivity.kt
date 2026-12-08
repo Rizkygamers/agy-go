@@ -164,8 +164,19 @@ class MainActivity : FlutterActivity() {
                                 val src = File(srcPath)
                                 val dst = binFile()
                                 dst.parentFile?.mkdirs()
-                                src.inputStream().use { input ->
-                                    dst.outputStream().use { output -> input.copyTo(output) }
+                                // Accept both a raw binary and a .gz (detect by magic
+                                // bytes, not the filename), matching the Download flow.
+                                src.inputStream().use { raw ->
+                                    val pb = PushbackInputStream(raw, 2)
+                                    val magic = ByteArray(2)
+                                    val n = pb.read(magic)
+                                    if (n > 0) pb.unread(magic, 0, n)
+                                    val isGz = n == 2 &&
+                                        magic[0] == 0x1f.toByte() && magic[1] == 0x8b.toByte()
+                                    val input: InputStream = if (isGz) GZIPInputStream(pb) else pb
+                                    input.use { inp ->
+                                        dst.outputStream().use { output -> inp.copyTo(output) }
+                                    }
                                 }
                                 dst.setExecutable(true, true)
                                 mainHandler.post { result.success(true) }

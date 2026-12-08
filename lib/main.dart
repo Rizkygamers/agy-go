@@ -674,7 +674,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _showDownloadBinaryDialog() async {
     final urlCtrl = TextEditingController(
-      text: 'https://github.com/Rizkygamers/agy-go/releases/download/v0.1.0/agy.gz',
+      text: 'https://github.com/Rizkygamers/agy-go/releases/download/agy-binary/agy.gz',
     );
     await showDialog(
       context: context,
